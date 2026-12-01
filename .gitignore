@@ -1,0 +1,17 @@
+# Python 缓存与构建产物
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+
+# 可执行文件与压缩包由 Releases 分发，不进仓库
+*.exe
+*.zip
+
+# 本机个人配置（含窗口与 HUD 状态）
+configs.json
+last_session.json
+
+# 工具目录
+.workbuddy/
