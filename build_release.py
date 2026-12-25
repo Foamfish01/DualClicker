@@ -28,7 +28,9 @@ def main():
     exe = root/'dist'/'连点器.exe'
     with ZipFile(root/'dist'/'双通道连点器_by_Foamfish01.zip', 'w', ZIP_DEFLATED) as package:
         package.write(exe, exe.name)
-        for name in ('README.md', 'requirements.txt', 'build_release.py', 'auto_clicker.py',
+        for name in ('README.md', 'CHANGELOG.md', 'docs/guide.md',
+                     'docs/images/dualclicker.png', 'docs/images/hud.png', 'docs/images/hud-edit.png',
+                     'requirements.txt', 'build_release.py', 'auto_clicker.py',
                      'glass.py', 'panels.py', 'settings.py', 'click_engine.py', 'inputs.py',
                      'tests/test_engine.py', 'tests/test_ui.py'):
             package.write(root/name, name)
