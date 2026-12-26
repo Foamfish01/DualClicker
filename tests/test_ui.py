@@ -35,6 +35,27 @@ class WindowTests(unittest.TestCase):
         self.win.deleteLater()
         self.app.processEvents()
 
+    def test_glass_refraction_keeps_the_panel_rim_translucent(self):
+        w = self.win
+        w.resize(788, 510)
+        for theme in ('light', 'dark'):
+            w.set_appearance(theme=theme, quality='fine')
+            self.app.processEvents()
+            w.settle_resize()
+            frame = w.grab().toImage()
+            ratio = frame.devicePixelRatio()
+            panel = w.panels[0]
+            # Both samples are in empty glass just above the channel title.
+            pt = panel.mapTo(w, QPoint(panel.width()//2, 2))
+            def alpha(depth):
+                return frame.pixelColor(round(pt.x()*ratio), round((pt.y()+depth)*ratio)).alpha()
+            self.assertLess(abs(alpha(5)-alpha(13)), 5)
+            self.assertLess(alpha(5), 250)
+            self.assertGreater(alpha(5), 200)
+        w.set_appearance(solid=True)
+        self.assertEqual(w.grab().toImage().pixelColor(round(pt.x()*ratio),
+                         round((pt.y()+5)*ratio)).alpha(), 255)
+
     def test_hud_toggle_resize_and_lock(self):
         w = self.win
         w.hud_edit.click()

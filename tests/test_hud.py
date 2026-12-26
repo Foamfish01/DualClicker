@@ -5,13 +5,14 @@ import unittest
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from click_engine import Engine
-from hud import Hud, _geometry, _layout, _snapshot, _visible_lanes
+from hud import (ACCENTS, DEFAULT_SHADE, MIN_SHADE, STATUS, Hud, _geometry, _layout,
+                 _snapshot, _visible_lanes)
 from hud_options import HudOptions
 
 
@@ -285,6 +286,8 @@ class HudTests(unittest.TestCase):
         options.show()
         self.app.processEvents()
         self.assertLessEqual(options.minimumSizeHint().width(), 430)
+        self.assertEqual(options.shade.minimum(), MIN_SHADE)
+        self.assertEqual(options.shade.value(), DEFAULT_SHADE)
         for i, layout in enumerate(('dual', 'compact', 'single')):
             options.density.setCurrentIndex(i)
             options.pattern.setCurrentIndex(i)
@@ -297,8 +300,60 @@ class HudTests(unittest.TestCase):
         self.assertEqual((h.margin, h.shade, h.idle_fade), (11, 84, True))
         self.assertFalse(h.isVisible())
         options.reset.click()
-        self.assertEqual((h.density, h.shade, h.idle_fade), ('compact', 89, False))
+        self.assertEqual((h.density, h.shade, h.idle_fade), ('compact', DEFAULT_SHADE, False))
         self.assertEqual(h.size(), QSize(246, 40))
+
+    def test_only_old_factory_shade_migrates_and_edits_round_trip(self):
+        h = self.hud
+        self.assertLess(h.shade, 70)
+        for version in (1, 2):
+            old = dict(h.preferences(), shade=89, layout_version=version)
+            h.apply_preferences(old)
+            self.assertEqual(h.shade, DEFAULT_SHADE)
+            self.assertEqual(old['shade'], 89)
+            for shade in (78, 80, 88, 90, 100):
+                h.apply_preferences(dict(old, shade=shade))
+                self.assertEqual(h.shade, shade)
+        for shade in (MIN_SHADE, 89, 100):
+            h.apply_preferences(dict(shade=shade))
+            saved = h.preferences()
+            h.apply_preferences(dict(shade=DEFAULT_SHADE))
+            h.apply_preferences(saved)
+            self.assertEqual(h.shade, shade)
+
+    def test_preview_and_hud_share_transmission_and_keep_text_contrast(self):
+        def luminance(color):
+            values = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4
+                      for v in color.getRgbF()[:3]]
+            return sum(c*w for c, w in zip(values, (.2126, .7152, .0722)))
+
+        h = self.hud
+        size = QSize(246, 40)
+        area = QRectF(1, 1, 244, 38)
+        ink = min(luminance(QColor(c)) for c in (*ACCENTS, STATUS['error'][1],
+                                                  STATUS['pause'][1], '#e2edf9'))
+        for ratio in (1., 1.25, 1.5, 2.):
+            with self.subTest(ratio=ratio):
+                film = h._glass(area, 16.2, size, ratio, False)
+                preview = h._glass(area, 16.2, size, ratio, True)
+                pixels = film.toImage()
+                self.assertEqual(pixels, preview.toImage())
+                x = pixels.width()//2
+                center = pixels.pixelColor(x, pixels.height()//2).alpha()
+                self.assertAlmostEqual(center, round(255*DEFAULT_SHADE/100), delta=2)
+                self.assertLess(pixels.pixelColor(x, round(2*ratio)).alpha(), center)
+                self.assertEqual(pixels.pixelColor(0, 0).alpha(), 0)
+                for base in (Qt.white, Qt.black):
+                    canvas = QPixmap(film.size())
+                    canvas.setDevicePixelRatio(ratio)
+                    canvas.fill(base)
+                    p = QPainter(canvas)
+                    p.drawPixmap(0, 0, film)
+                    p.end()
+                    background = canvas.toImage()
+                    peak = max(luminance(background.pixelColor(round(i*ratio), round(j*ratio)))
+                               for i in range(10, 236, 4) for j in (9, 15, 20, 26, 31))
+                    self.assertGreaterEqual((ink+.05)/(peak+.05), 4.5)
 
     def test_solid_and_reduced_quality_skip_refraction(self):
         h = self.hud

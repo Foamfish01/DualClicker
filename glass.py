@@ -110,71 +110,87 @@ def tint(p, r, radius=22, opacity=1.0):
     if SOLID:
         box(p, r, radius, color('#101827' if DARK else '#ffffff'), color(MUTED, 171))
         return
+    def mix(hue, alpha):
+        return color(hue, min(255, alpha*opacity))
+
     if DARK:
-        box(p, r, radius, linear(r, [(0, '#eb24354d'), (1, '#e4162337')], True),
-            linear(r, [(0, '#566a89a6'), (1, '#267e9db5')], True))
-        return
-    white = lambda a: color('white', a * opacity)
-    edge = linear(r, [(0, white(248)), (.34, white(174)),
-                      (.66, color('#96b6cd', 64)), (1, white(210))], True)
-    box(p, r, radius, linear(r, [(0, white(185)), (.5, white(151)),
-                                 (1, white(169))], True), edge, .95)
+        body = [(0, mix('#465d81', 90)), (.46, mix('#172c49', 90)), (1, mix('#102137', 119))]
+        rim = [(0, color('#ceeaff', 123)), (.32, color('#a1c0eb', 42)),
+               (.66, color('#8dc6f3', 20)), (1, color('#cafaff', 103))]
+    else:
+        body = [(0, mix('#ffffff', 134)), (.46, mix('#f6fbff', 79)), (1, mix('#ffffff', 108))]
+        rim = [(0, color('white', 254)), (.35, color('white', 163)),
+               (.67, color('#ddf5ff', 113)), (1, color('white', 231))]
+    box(p, r, radius, linear(r, body, True), linear(r, rim, True), 1.)
+    if QUALITY == 'fine':
+        # A grazing reflection follows the curvature and disappears on the flats.
+        inset = r.adjusted(1., 1., -1., -1.)
+        light = linear(r, [(0, color('white', 38 if DARK else 119)),
+                           (.09, color('white', 0)), (.90, color('white', 0)),
+                           (1, color('#7dd9ff' if DARK else 'white', 24 if DARK else 82))])
+        box(p, inset, radius-1, Qt.NoBrush, light, 1.1)
 
 
-def backdrop(p, r):
-    """One painted background. Light from the folds continues under the lenses."""
+def backdrop(p, r, radius=23):
+    """One continuous field of light, shared by the window and its lenses."""
     if SOLID:
-        box(p, r, 23, color('#060b14' if DARK else '#e9eff8'), color(MUTED))
+        box(p, r, radius, color('#060b14' if DARK else '#e9eff8'), color(MUTED))
         return
     p.save()
     path = QPainterPath()
-    path.addRoundedRect(r, 23, 23)
+    path.addRoundedRect(r, radius, radius)
     p.setClipPath(path)
     p.translate(r.topLeft())
     p.scale(r.width()/800, r.height()/530)
     base = QRectF(0, 0, 800, 530)
     if DARK:
-        p.fillRect(base, linear(base, [(0, '#0d1425'), (.5, '#101b2c'), (1, '#0b1a28')], True))
-        halo(p, 178, 35, 405, '#305497', 126)
-        halo(p, 674, 187, 360, '#086762', 114)
-        halo(p, 383, 521, 375, '#29435f', 97)
-        for y, hue in ((378, '#99bbff'), (496, '#79daeb')):
-            line = QPainterPath(QPointF(-20, y))
-            line.cubicTo(290, y-380, 526, y+138, 852, y-288)
-            p.strokePath(line, QPen(color(hue, 12), 19))
-            p.strokePath(line, QPen(color(hue, 49), 1.1))
-        p.restore()
-        box(p, r, 23, Qt.NoBrush, color('#a7caff', 78))
-        return
-    p.fillRect(base, linear(base, [(0, '#eff5ff'), (.50, '#dae8fa'), (1, '#d7f3f2')], True))
-    halo(p, 94, 246, 356, '#8ebaff', 209)
-    halo(p, 408, -4, 356, '#adaefc', 154)
-    halo(p, 742, 183, 295, '#67dacf', 193)
-    halo(p, 325, 549, 300, '#92b6fd', 123)
-    # Edge-lit sheets, each one defined in the same coordinate system as the
-    # controls. Contrast sits in the gaps, not behind the digits.
-    for start, points, hue, alpha in [
-            (135, (205, -91, 455, 273, 857, -67), '#6088ed', 90),
-            (389, (278, 38, 481, 509, 887, 66), '#668cf0', 75),
-            (543, (239, 300, 427, 626, 900, 194), '#2689c6', 104)]:
-        curve = QPainterPath(QPointF(-64, start))
+        stops = [(0, '#0b1527'), (.46, '#101e34'), (1, '#071422')]
+        lights = [(123, 159, 337, '#2c569f', 164), (377, -8, 268, '#594aa2', 115),
+                  (784, 77, 366, '#008a89', 126), (472, 494, 346, '#1d5378', 98)]
+    else:
+        stops = [(0, '#eaf4ff'), (.56, '#d8eafd'), (1, '#ddf8f3')]
+        lights = [(47, 233, 324, '#78aeff', 215), (376, -18, 313, '#b6a5fa', 168),
+                  (777, 110, 286, '#58dfc7', 189), (432, 490, 314, '#77c5fa', 158)]
+    p.fillRect(base, linear(base, stops, True))
+    for spot in lights:
+        halo(p, *spot)
+    # Each curve uses one continuous gradient. A small specular edge gives
+    # the refracted strips a direction without piling up translucent bands.
+    for start, points, hue in [
+            (137, (225, -87, 421, 242, 848, -76), '#6388e6'),
+            (391, (220, 58, 535, 453, 856, 56), '#4782ee'),
+            (517, (228, 289, 536, 611, 864, 188), '#308fc3')]:
+        curve = QPainterPath(QPointF(-50, start))
         curve.cubicTo(*points)
         layer = QPainterPath(curve)
-        layer.lineTo(920, 620)
-        layer.lineTo(-70, 620)
+        layer.lineTo(900, 580)
+        layer.lineTo(-60, 580)
         layer.closeSubpath()
-        grad = QLinearGradient(144, start-115, 172, start+53)
-        grad.setColorAt(0, color('white', 108))
-        grad.setColorAt(.34, color(hue, alpha))
+        grad = QLinearGradient(180, start-119, 230, start+39)
+        grad.setColorAt(0, color('#9fd3ff' if DARK else 'white', 23 if DARK else 121))
+        grad.setColorAt(.38, color(hue, 16 if DARK else 50))
         grad.setColorAt(1, color(hue, 0))
         p.fillPath(layer, grad)
-        for width, strength in ((34, 12), (15, 19), (6, 27), (1.05, 157)):
-            p.strokePath(curve, QPen(color('white', strength), width))
-    halo(p, 17, 5, 273, '#ffffff', 200)
-    halo(p, 397, 269, 274, '#eff6ff', 178)
-    halo(p, 762, 512, 183, '#81dce4', 127)
+        # Diffuse the crest into its surroundings. Keep the central controls
+        # clear of bright hairlines, even when resized to the narrow layout.
+        crest = '#b8e6ff' if DARK else '#ffffff'
+        for width, intensity in ((22, .08), (8, .13), (2.5, .22), (1., .57)):
+            pen = QLinearGradient(0, 0, 800, 0)
+            for x, weight in ((0., 1.), (.28, .19), (.54, .09), (.77, .27), (1., 1.)):
+                pen.setColorAt(x, color(crest, (72 if DARK else 240)*intensity*weight))
+            p.strokePath(curve, QPen(QBrush(pen), width))
+    if DARK:
+        halo(p, 427, 235, 298, '#111a2f', 180)
+        halo(p, 702, 442, 242, '#158ca1', 60)
+    else:
+        halo(p, 30, -24, 260, 'white', 200)
+        halo(p, 378, 268, 277, '#f6faff', 174)
+        halo(p, 691, 564, 233, '#ffe4cf', 145)
     p.restore()
-    box(p, r, 23, Qt.NoBrush, color('white', 212), 1.1)
+    outline = linear(r, [(0, color('white', 145 if DARK else 253)),
+                         (.55, color('#9cd7ff' if DARK else '#ffffff', 50 if DARK else 159)),
+                         (1, color('white', 106 if DARK else 239))], True)
+    box(p, r, radius, Qt.NoBrush, outline, 1.1)
 
 
 # 24-unit stroke icons, sharing the same cap, join and optical size.
@@ -296,7 +312,7 @@ def animation(widget, callback, duration=170):
     return a
 
 
-def _surface(p, bg, origin, r, radius):
+def _surface(p, bg, origin, r, radius, *, edge_only=False):
     """Refract the window's own texture. Each band is one physical pixel.
 
     The offset and its first derivative vanish at both edges of the bevel.
@@ -307,13 +323,15 @@ def _surface(p, bg, origin, r, radius):
     p.save()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     n = max(5, round(11*scale))
-    for i in range(n+1):
+    for i in range(n if edge_only else n+1):
         t = i/n
         inset = i/scale
-        bend = 3.2 * 16*t*t*(1-t)*(1-t)
+        bend = 5.3 * 16*t*t*(1-t)*(1-t)
         rim = r.adjusted(inset, inset, -inset, -inset)
         path.clear()
         path.addRoundedRect(rim, radius-inset, radius-inset)
+        if edge_only:
+            p.setOpacity(.84*math.sin(math.pi*t)**.65)
         if i != n:
             # Restrict actual painting to a thin band, avoiding a full redraw
             # for every sample on large high-DPI panes.
@@ -353,23 +371,28 @@ class Panel(QWidget):
                     self._fade.start()
         return super().event(e)
 
+    def lens_rect(self):
+        return QRectF(self.rect()).adjusted(3, 2, -3, -5)
+
     def paintEvent(self, event):
-        bg = getattr(self.window(), 'bg', None)
         scale = self.devicePixelRatioF()
-        origin = QPointF(self.mapTo(self.window(), self.rect().topLeft()))
-        key = self.size(), scale, origin, bg.cacheKey() if bg else 0
-        r = QRectF(self.rect()).adjusted(3, 2, -3, -5)
+        key = self.size(), scale, DARK, SOLID, QUALITY
+        r = self.lens_rect()
         if key != self._cache_key:
             self._cache_key = key
             self._surface = QPixmap(self.size()*scale)
             self._surface.setDevicePixelRatio(scale)
             self._surface.fill(Qt.transparent)
             p = painter(self._surface)
-            for i in (3, 2, 1):
-                box(p, r.adjusted(-i, 1, i, 1.5+i), 21+i, color('#355a87', 5))
-            if (QUALITY == 'fine' and not SOLID and bg and not bg.isNull()
-                    and not getattr(self.window(), 'resizing', False)):
-                _surface(p, bg, origin, r, 21)
+            if not SOLID:
+                shadow = QPainterPath()
+                shadow.addRect(QRectF(self.rect()))
+                shadow.addRoundedRect(r, 21, 21)
+                p.setClipPath(shadow)
+                for i in (3, 2, 1):
+                    box(p, r.adjusted(-i, 1, i, 1.5+i), 21+i,
+                        color('#020819' if DARK else '#30689c', 14 if DARK else 8))
+                p.setClipping(False)
             tint(p, r, 21, .99)
             p.end()
         p = painter(self)
@@ -388,10 +411,10 @@ def keycap(p, r, radius, hover, down, accent, stop=False):
         box(p, r, radius, color('#203149' if DARK else '#ffffff'), color(accent, 155))
         return
     face = '#aac9fc' if DARK else '#ffffff'
-    base = 29 if DARK else 178
+    base = 27 if DARK else 125
     lift = 1-down
     shadow = '#030811' if DARK else '#2a4c7c'
-    box(p, r.translated(0, 1.35*lift), radius, color(shadow, 37*lift if DARK else 20*lift))
+    box(p, r.translated(0, 1.35*lift), radius, color(shadow, 28*lift if DARK else 11*lift))
     rim = linear(r, [(0, color('#c4deff' if DARK else '#ffffff', 59 if DARK else 252)),
                      (.48, color('#8ca8cc', 40 if DARK else 56)),
                      (1, color('#6384ad', 43 if DARK else 79))])
@@ -492,9 +515,11 @@ class Button(QAbstractButton):
         if not self.isVisible() or self.autoRepeat():
             self._set_pressure(float(pressed))
             return
+        start = self.pressure
         if self.press_anim.duration():
+            self.press_anim.setCurrentTime(0)
             self.press_anim.setDuration(78 if pressed else 168)
-        self.press_anim.setStartValue(self.pressure)
+        self.press_anim.setStartValue(start)
         self.press_anim.setEndValue(float(pressed))
         self.press_anim.start()
 
@@ -647,7 +672,7 @@ class Stepper(QWidget):
         p = painter(self)
         rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         active = self.spin.hasFocus()
-        fill = color('#091526', 164 if active else 119) if DARK else color('#ffffff', 187 if active else 119)
+        fill = color('#091526', 154 if active else 82) if DARK else color('#ffffff', 160 if active else 82)
         stroke = color(self.accent, 193) if active else color('#7395b4', 69 if DARK else 53)
         box(p, rect, 12, fill, stroke, 1.5 if active else .95)
         p.end()

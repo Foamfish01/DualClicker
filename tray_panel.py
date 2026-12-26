@@ -7,6 +7,7 @@ import glass
 from glass import (ACCENTS, BLUE, INK, MUTED, RED, TEXT, TEAL, Button, animation,
                    backdrop, box, color, font, icon, label, logo, painter, row, tint, tool)
 from panels import Badge, Segments
+from shadows import WindowShadow
 from profiles import activate_profile
 
 
@@ -117,6 +118,7 @@ class TrayPanel(QWidget):
         self.entry = animation(self, self._enter, 178)
         self.entry.setStartValue(0.)
         self.entry.setEndValue(1.)
+        self.shadow = WindowShadow(self, 'tray')
 
     def route(self, fn, show=True):
         self.hide()
@@ -215,9 +217,11 @@ class TrayPanel(QWidget):
     def paintEvent(self, e):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if not glass.SOLID and glass.QUALITY != 'flat':
+            p.setOpacity(.84)
         backdrop(p, r)
-        tint(p, r, 23, .96)
-        box(p, r, 23, Qt.NoBrush, color('#708ba9', 116))
+        p.setOpacity(1.)
+        tint(p, r, 23, .82)
         a, b = self.lanes
         box(p, QRectF(29, a.y()+a.height()+4, self.width()-58, 1), .5, color(MUTED, 42))
         p.end()

@@ -8,7 +8,7 @@ import appearance
 import glass
 import targets
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit,
                                QComboBox, QMenu, QScrollArea, QSizePolicy,
@@ -20,6 +20,7 @@ from panels import Badge, ChannelPanel, Hud, LaneSelector
 from preview import Preview
 from profiles import Profiles
 from sheets import Sheet
+from shadows import WindowShadow
 from tray_panel import TrayPanel
 from window_frame import WindowFrame
 from settings import (atomic_save, config_dir, engine_data, load_engine, load_profiles,
@@ -194,6 +195,8 @@ class ClickerApp(QWidget):
         self._layout_ready = True
         self.reflow()
         self.frame = WindowFrame(self)
+        self.shadow = WindowShadow(self)
+        self.hud.shadow = WindowShadow(self.hud, 'hud')
         self.quick = TrayPanel(self)
         self.history_timer = QTimer(self, singleShot=True)
         self.history_timer.timeout.connect(self.checkpoint)
@@ -357,9 +360,7 @@ class ClickerApp(QWidget):
 
     def settle_resize(self):
         self.resizing = False
-        for panel in self.panels:
-            panel._cache_key = None
-            panel.update()
+        self.update()
 
     def reflow(self, *_):
         # The thresholds never constrain the native resize loop. Keep both
@@ -950,15 +951,32 @@ class ClickerApp(QWidget):
 
     def paintEvent(self, event):
         scale = self.devicePixelRatioF()
-        if self.bg_key != (self.size(), scale):
-            self.bg_key = (self.size(), scale)
+        lenses = ()
+        if (glass.QUALITY == 'fine' and not glass.SOLID and not self.resizing
+                and self.body.isVisible() and not self.body.verticalScrollBar().maximum()):
+            lenses = tuple(panel.lens_rect().translated(panel.mapTo(self, QPointF()))
+                           for panel in self.panels if panel.isVisible())
+        key = self.size(), scale, lenses
+        if self.bg_key != key:
+            self.bg_key = key
             self.bg = QPixmap(self.size()*scale)
             self.bg.setDevicePixelRatio(scale)
             self.bg.fill(Qt.transparent)
             p = painter(self.bg)
             backdrop(p, QRectF(self.rect()).adjusted(1, 1, -1, -1))
             p.end()
+            if lenses:
+                # Bend the background before applying window transparency.
+                # Repainting these strips on top would make an opaque ring
+                # when a dark window sits on a light desktop, and vice versa.
+                original = QPixmap(self.bg)
+                p = painter(self.bg)
+                for lens in lenses:
+                    glass._surface(p, original, QPointF(), lens, 21, edge_only=True)
+                p.end()
         p = painter(self)
+        if not glass.SOLID and glass.QUALITY != 'flat':
+            p.setOpacity(.86 if glass.DARK else .84)
         p.drawPixmap(0, 0, self.bg)
         p.end()
 

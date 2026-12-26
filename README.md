@@ -39,7 +39,11 @@ Windows 双通道鼠标连点工具，作者 [Foamfish01](https://github.com/Foa
   <img src="docs/images/settings-dark.png" width="364" alt="外观与玻璃效果设置">
 </p>
 
-在「设置 → 外观」选择浅色、深色或跟随系统。可调玻璃效果、减少动态效果，或使用高对比实色背景。
+绑定按键、打开设置或预演时，后面的窗口会逐渐模糊。按 `Esc` 回到上一层。可在「设置 → 外观」切换浅色、深色或跟随系统，调整玻璃效果，或开启减少动态效果和高对比实色背景。
+
+<p align="center">
+  <img src="docs/images/frost.png" width="762" alt="绑定触发键时，主窗口虚化，弹窗保持清晰">
+</p>
 
 <p align="center">
   <img src="docs/images/hud.png" width="246" alt="紧凑悬浮窗显示状态和两路近期输出速度">
@@ -70,11 +74,11 @@ python -m pip install -r requirements.txt
 python auto_clicker.py
 ```
 
-测试使用模拟输出和临时配置。构建单文件 EXE 和 ZIP 还需要 PyInstaller 和 Pillow。
+测试使用模拟输出和临时配置。Pillow 已包含在运行依赖中。构建单文件 EXE 和 ZIP 还需安装 PyInstaller。
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m pip install pyinstaller pillow
+python -m pip install pyinstaller
 python build_release.py --preview
 ```
 

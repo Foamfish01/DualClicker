@@ -35,6 +35,7 @@ def apply(options):
         palette.setColor(role, QColor(value))
     app.setPalette(palette)
     icons = (Path(__file__).resolve().parent / 'assets').as_posix()
+    field = base if glass.SOLID else ('rgba(16,32,52,116)' if dark else 'rgba(255,255,255,132)')
     app.setStyleSheet(f"""
 QMenu, QComboBox, QAbstractItemView, QCheckBox, QTabBar, QSpinBox, QLineEdit,
 QPlainTextEdit, QTextEdit, QToolTip {{ font-family: "Microsoft YaHei"; }}
@@ -47,7 +48,7 @@ QMenu::item:selected, QTabBar::tab:hover {{ background: {hover}; color: {accent}
 QMenu::separator {{ height: 1px; margin: 5px 9px; background: {border}; }}
 QListWidget, QLineEdit#config, QComboBox, QSpinBox, QDoubleSpinBox#seconds,
 QPlainTextEdit, QTextEdit {{
-    background: {base}; border: 1px solid {border}; border-radius: 9px;
+    background: {field}; border: 1px solid {border}; border-radius: 9px;
     color: {ink}; padding: 6px 9px; outline: none; selection-background-color: #2467ed;
 }}
 QListWidget:focus, QLineEdit#config:focus, QComboBox:focus, QSpinBox:focus,
@@ -99,6 +100,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background: none;
         elif isinstance(w, glass.Panel):
             w._cache_key = None
             w._intensity = 0.
+        if getattr(w, '_frost', None):
+            w._frost.invalidate()
         if hasattr(w, 'bg_key'):
             w.bg_key = None
         for anim in w.findChildren(QVariantAnimation, options=Qt.FindDirectChildrenOnly):

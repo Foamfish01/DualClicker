@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QPainterPath
 from PySide6.QtWidgets import (QApplication, QComboBox, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from glass import Button, label, linear, painter, row
-from hud import ANCHORS, DEFAULT, SIZES, Lane, _layout, screen_key
+from hud import ANCHORS, DEFAULT, DEFAULT_SHADE, MIN_SHADE, SIZES, Lane, _layout, screen_key
 
 
 class HudSample(QWidget):
@@ -32,9 +32,22 @@ class HudSample(QWidget):
                     for x in range(9 if y % 18 else 0, self.width(), 18):
                         p.fillRect(x, y, 9, 9, QColor('#6f87a3'))
             else:
-                stops = ([(0, '#fdfefe'), (1, '#d3e3ff')] if self.pattern == 0 else
-                         [(0, '#060e1c'), (1, '#254266')])
+                stops = ([(0, '#d3e8ff'), (.46, '#fcfdff'), (.84, '#d6e9ff'), (1, '#b7e9e8')]
+                         if self.pattern == 0 else
+                         [(0, '#101832'), (.46, '#050814'), (.84, '#16304c'), (1, '#0b2333')])
                 p.fillRect(rect, linear(rect, stops, True))
+                # A soft bend behind the lens makes transmission visible even
+                # without switching to the high-frequency checkerboard.
+                w, h = rect.width(), rect.height()
+                fold = QPainterPath()
+                fold.moveTo(w*.12, h)
+                fold.cubicTo(w*.38, h*.77, w*.28, h*.24, w*.55, 0)
+                fold.lineTo(w*.84, 0)
+                fold.cubicTo(w*.56, h*.32, w*.73, h*.81, w*.42, h)
+                fold.closeSubpath()
+                tones = ([(0, '#93a9ceff'), (1, '#66aedfd9')] if self.pattern == 0 else
+                         [(0, '#915272cb'), (1, '#754ba3b3')])
+                p.fillPath(fold, linear(rect, tones, True))
             w, h = SIZES[self.hud.density]
             w = min(w, max(160, self.width()-24))
             p.translate((self.width()-w)/2, (self.height()-h)/2)
@@ -69,7 +82,7 @@ class HudOptions(QWidget):
         layout.addLayout(line)
 
         self.shade = QSlider(Qt.Horizontal)
-        self.shade.setRange(78, 100)
+        self.shade.setRange(MIN_SHADE, 100)
         self.shade.setAccessibleName('底色深浅')
         self.idle = Button(style='switch', height=36, tip='空闲淡化')
         self.idle.setFixedWidth(49)
@@ -174,6 +187,6 @@ class HudOptions(QWidget):
         self.hud.recover(self.screen())
 
     def _reset(self):
-        self.hud.apply_preferences(dict(density=DEFAULT, shade=89, margin=28, idle_fade=False))
+        self.hud.apply_preferences(dict(density=DEFAULT, shade=DEFAULT_SHADE, margin=28, idle_fade=False))
         self.hud.resize(*SIZES[DEFAULT])
         self.hud.place('tr', 28)

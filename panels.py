@@ -79,7 +79,7 @@ class Segments(QWidget):
     def paintEvent(self, e):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        box(p, r, 12, color('#071429', 112) if glass.DARK else color('#486b91', 25))
+        box(p, r, 12, color('#071429', 86) if glass.DARK else color('#486b91', 22))
         w = (self.width()-6)/self.segment_count
         a, b = self._edges
         height = self.height()-8-min(2.2, abs(a-b)*11)
@@ -89,10 +89,10 @@ class Segments(QWidget):
                 box(p, shape.adjusted(-spread, .2, spread, .6+spread), 10+spread,
                     color('#091c38', alpha))
         if glass.DARK:
-            box(p, shape, 9.5, linear(shape, [(0, '#394e6e'), (1, '#2d4260')], True),
+            box(p, shape, 9.5, linear(shape, [(0, '#b144638b'), (1, '#95385474')], True),
                 color('#abcdf7', 58), .9)
         else:
-            box(p, shape, 9.5, linear(shape, [(0, '#ffffff'), (1, '#f5f9ff')], True),
+            box(p, shape, 9.5, linear(shape, [(0, '#eaffffff'), (1, '#bcf5f9ff')], True),
                 color('white', 220), .85)
         p.end()
 

@@ -34,7 +34,8 @@ def main(preview=False):
                     '--specpath', str(build), '--workpath', str(build/'pyinstaller'),
                     '--distpath', str(dist), '--hidden-import', 'pynput.mouse._win32',
                     '--hidden-import', 'pynput.keyboard._win32', '--exclude-module', 'tkinter',
-                    '--exclude-module', 'PySide6.QtTest', '--exclude-module', 'PIL',
+                    # Pillow blurs raw RGBA directly, without NumPy or BLAS.
+                    '--exclude-module', 'PySide6.QtTest', '--exclude-module', 'numpy',
                     str(root/'auto_clicker.py')], check=True, cwd=root)
     exe = dist/'DualClicker.exe'
     with ZipFile(dist/'DualClicker-portable.zip', 'w', ZIP_DEFLATED) as package:
@@ -46,9 +47,9 @@ def main(preview=False):
                      'docs/images/v1.1.0/dualclicker.png', 'docs/images/v1.1.0/hud.png',
                      'docs/images/v1.1.0/hud-edit.png', *('assets/'+name for name in assets),
                      'docs/images/dualclicker.png', 'docs/images/hud.png', 'docs/images/hud-edit.png',
-                     'docs/images/preview.png',
+                     'docs/images/preview.png', 'docs/images/frost.png',
                      'requirements.txt', 'build_release.py', 'auto_clicker.py',
-                     'glass.py', 'panels.py', 'settings.py', 'click_engine.py', 'inputs.py',
+                     'glass.py', 'frost.py', 'shadows.py', 'panels.py', 'settings.py', 'click_engine.py', 'inputs.py',
                      'speed_range.py', 'hud.py', 'preview.py', 'instance.py',
                      'appearance.py', 'profiles.py', 'targets.py', 'tray_panel.py',
                      'point.py', 'window_frame.py', 'options.py', 'diagnostics.py', 'timing.py', 'sheets.py', 'hud_options.py',
@@ -56,6 +57,7 @@ def main(preview=False):
                      'tests/test_diagnostics.py', 'tests/test_hud.py', 'tests/test_targets.py',
                      'tests/test_engine.py', 'tests/test_ui.py', 'tests/test_preview.py',
                      'tests/test_window_frame.py', 'tests/test_point.py',
+                     'tests/test_frost.py', 'tests/test_shadows.py',
                      'tests/test_range.py', 'tests/test_instance.py'):
             package.write(root/name, name)
     print(f'Built {exe} ({exe.stat().st_size:,} bytes)')

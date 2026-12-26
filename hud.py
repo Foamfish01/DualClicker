@@ -13,20 +13,20 @@ import glass
 from glass import BUTTONS, NAMES, _surface, animation, box, color, font, linear, painter
 
 
-ACCENTS = ('#abd3ff', '#89e6db')
+ACCENTS = ('#d4eaff', '#befcef')
 STATUS = {
-    'unbound': ('未绑定', '#cad5e3'),
-    'off': ('已关闭', '#cad5e3'),
-    'ready': ('待命', '#b9d5ff'),
-    'run': ('点击中', '#85e9c7'),
-    'delay': ('倒计时', '#b9d5ff'),
-    'rest': ('休息中', '#b9d5ff'),
-    'pause': ('已暂停', '#ffce89'),
+    'unbound': ('未绑定', '#dee6f2'),
+    'off': ('已关闭', '#dee6f2'),
+    'ready': ('待命', '#cae4ff'),
+    'run': ('点击中', '#90f6d1'),
+    'delay': ('倒计时', '#cae4ff'),
+    'rest': ('休息中', '#cae4ff'),
+    'pause': ('已暂停', '#ffe5b8'),
     'edit': ('编辑中', '#adeaff'),
-    'error': ('已失败', '#ffb9b6'),
+    'error': ('已失败', '#ffdddc'),
     'done': ('已完成', '#93edce'),
-    'wait': ('请松键', '#ffcc90'),
-    'guard': ('已拦截', '#ffcc90'),
+    'wait': ('请松键', '#ffe5b8'),
+    'guard': ('已拦截', '#ffe5b8'),
 }
 LIMITS = {'次数到限', '时间到限', '共享到限', '分段完成'}
 REASONS = {'次数到限': '已满', '时间到限': '到时', '共享到限': '合计', '分段完成': '完成',
@@ -34,6 +34,7 @@ REASONS = {'次数到限': '已满', '时间到限': '到时', '共享到限': '
            '倒计时': '等待'}
 SIZES = {'dual': (378, 56), 'compact': (246, 40), 'single': (184, 40)}
 DEFAULT = 'compact'
+MIN_SHADE, DEFAULT_SHADE = 61, 67
 _ORIGINAL = dict(anchor='tr', dx=28, dy=28, w=378, h=56)
 _IDLE = ('off', 'ready', 'unbound')
 ANCHORS = ('tl', 'tr', 'bl', 'br')
@@ -219,7 +220,7 @@ class Hud(QWidget):
         self._follow.timeout.connect(self._track_light)
         self._surface_key = None
         self.density = DEFAULT
-        self.shade = 89
+        self.shade = DEFAULT_SHADE
         self.idle_fade = False
         self.margin = 28
         self._layouts = {}
@@ -261,7 +262,7 @@ class Hud(QWidget):
 
     def preferences(self):
         self._remember()
-        return dict(layout_version=2, density=self.density, shade=self.shade, idle_fade=self.idle_fade,
+        return dict(layout_version=3, density=self.density, shade=self.shade, idle_fade=self.idle_fade,
                     margin=self.margin, screen=self._last_screen,
                     layouts={key: dict(layout) for key, layout in self._layouts.items()})
 
@@ -273,7 +274,12 @@ class Hud(QWidget):
         if data.get('density') in tuple(SIZES):
             self.density = data['density']
         self.margin = _number(data.get('margin'), 0, 160, self.margin)
-        self.shade = _number(data.get('shade'), 78, 100, self.shade)
+        # Older full records always included the previous factory shade. Keep
+        # explicit slider edits, including a newly selected 89, on round trips.
+        shade = data.get('shade')
+        if shade == 89 and 'layouts' in data and data.get('layout_version', 1) in (1, 2):
+            shade = DEFAULT_SHADE
+        self.shade = _number(shade, MIN_SHADE, 100, self.shade)
         if isinstance(data.get('idle_fade'), bool):
             self.idle_fade = data['idle_fade']
         layouts = data.get('layouts')
@@ -472,15 +478,19 @@ class Hud(QWidget):
         source.setDevicePixelRatio(ratio)
         p = painter(source)
         rect = QRectF(0, 0, size.width(), size.height())
-        p.fillRect(rect, linear(r, [(0, '#263e59'), (.36, '#14263d'),
-                   (.68, '#11243b'), (1, '#1c3e4b')], True))
-        # Two quiet bands of light give the curved edge something to refract.
+        p.fillRect(rect, linear(r, [(0, '#091627'), (.38, '#070e19'),
+                                   (.66, '#060e17'), (1, '#061720')], True))
+        # Refract only our synthetic, diffuse environment. The actual background
+        # comes through the alpha channel without sampling the desktop.
         w, h = r.width(), r.height()
-        for x, tint in ((.08, '#b6d8ff'), (.84, '#9eefef')):
-            arc = QPainterPath(QPointF(w*(x-.2), h*1.25))
-            arc.cubicTo(w*x, h*.78, w*(x-.03), h*.25, w*(x+.25), -h*.25)
-            for width, alpha in ((h*.41, 6), (h*.18, 6), (.9, 12)):
-                p.strokePath(arc, QPen(color(tint, alpha), width))
+        glass.halo(p, .16*w, -.38*h, h, '#97baff', 26)
+        glass.halo(p, .88*w, 1.35*h, h, '#69e8dd', 25)
+        for x, tint in ((.11, '#c3dbff'), (.76, '#a2ede6')):
+            arc = QPainterPath(QPointF(w*(x-.20), h*1.32))
+            arc.cubicTo(w*x, h*.8, w*(x-.02), h*.2, w*(x+.24), -h*.22)
+            reflection = linear(r, [(0, color(tint, 44)), (.27, color(tint, 0)),
+                                    (.72, color(tint, 0)), (1, color(tint, 29))])
+            p.strokePath(arc, QPen(reflection, max(1., h*.10)))
         p.end()
         film = QPixmap(source.size())
         film.setDevicePixelRatio(ratio)
@@ -491,16 +501,17 @@ class Hud(QWidget):
         # Attenuate the completed texture once. Fractional-DPI bevel samples
         # overlap, so applying opacity per band leaves a visible inner seam.
         p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        p.fillRect(rect, color('white', 255*self.shade/100))
+        # A thin, clearer perimeter and a consistent smoke density behind text.
+        alpha = 255*self.shade/100
+        edge = min(.17, 6/h)
+        mask = linear(r, [(0, color('white', alpha*.55)), (edge*.4, color('white', alpha*.88)),
+                          (edge, color('white', alpha)), (1-edge, color('white', alpha)),
+                          (1-edge*.4, color('white', alpha*.91)), (1, color('white', alpha*.64))])
+        p.fillRect(rect, mask)
         p.restore()
-        rim = linear(r, [(0, '#a7f5fcff'), (.28, '#68b6d6ff'), (.6, '#30517593'),
-                         (1, '#92bdedeb')], True)
-        box(p, r, radius, Qt.NoBrush, rim, .9)
-        # Both reflections share one thin curved lip. The middle stays quiet.
-        inner = r.adjusted(.8, .8, -.8, -.8)
-        sheen = linear(r, [(0, '#4de0efff'), (.045, '#15e0efff'), (.19, '#00e0efff'),
-                           (.77, '#00b2d9ff'), (.94, '#08b2d9ff'), (1, '#2ab2d9ff')])
-        box(p, inner, radius-.8, sheen)
+        rim = linear(r, [(0, '#86e2efff'), (.25, '#47aac6ef'), (.58, '#2795acbc'),
+                         (1, '#71aff0e5')], True)
+        box(p, r, radius, Qt.NoBrush, rim, .8)
         p.end()
         if preview:
             self._sample, self._sample_key = film, key
@@ -559,6 +570,15 @@ class Hud(QWidget):
         r = QRectF(1., 1., w-2, h-2)
         radius = min(h*.405, w*.12, 54.)
         dim = 0. if preview else self._dimmed
+        fade = min(.15, max(.03, (self.shade-62)/100))
+        transmission = 1-dim*fade
+        # A lighter tint at the clear end of the slider keeps small text
+        # distinct over a white page. No knowledge of the desktop is needed.
+        lift = 0. if glass.SOLID else min(.88, max(0., (DEFAULT_SHADE-self.shade*transmission)*.135))
+
+        def ink(tint):
+            return glass.blend(tint, '#ffffff', lift) if lift else QColor(tint)
+
         p.save()
         if glass.SOLID:
             # Keep the whole interior opaque even at idle. The shade slider
@@ -566,11 +586,11 @@ class Hud(QWidget):
             base = QColor('#101827').lighter(100+2*(100-self.shade))
             box(p, r, radius, base, QColor('#657b94'))
         else:
-            p.setOpacity(p.opacity()*(1-dim*.15))
+            p.setOpacity(p.opacity()*transmission)
             if glass.QUALITY == 'fine':
                 p.drawPixmap(0, 0, self._glass(r, radius, size, p.device().devicePixelRatioF(), preview))
             else:
-                box(p, r, radius, color('#14263d', 255*self.shade/100), color('#b6d6ff', 115))
+                box(p, r, radius, color('#08131f', 255*self.shade/100), color('#c4dcef', 77), .8)
         p.restore()
         p.save()
         if glass.SOLID:
@@ -597,7 +617,7 @@ class Hud(QWidget):
         if not narrow:
             self._indicator(p, mode, 13*scale, mid, scale*.82)
         p.setFont(font(round((12 if narrow else 13)*scale), 500))
-        p.setPen(QColor(STATUS[mode][1] if mode in ('pause', 'error', 'guard', 'wait') else '#f2f7ff'))
+        p.setPen(ink(STATUS[mode][1] if mode in ('pause', 'error', 'guard', 'wait') else '#f2f7ff'))
         p.drawText(QRectF(start, 0, left-start-3*scale, h), Qt.AlignCenter, caption)
 
         same = not single and channels[0].button == channels[1].button
@@ -617,12 +637,6 @@ class Hud(QWidget):
             p.drawLine(QPointF(edge, mid-8*scale), QPointF(edge, mid+8*scale))
             accent = ACCENTS[i]
             strength = float(lane.running and not lane.reason) if preview else self._light[i+1]
-            if strength and not glass.SOLID and glass.QUALITY == 'fine':
-                start = edge+span*.13*(1-strength)
-                shine = QLinearGradient(start, 0, min(w-radius, edge+span), 0)
-                for pos, opacity in ((0, 0), (.48, 119), (1, 0)):
-                    shine.setColorAt(pos, color(accent, opacity*strength))
-                p.fillRect(QRectF(edge, 1, span, 1.25), QBrush(shine))
             name = NAMES[BUTTONS.index(lane.button)]
             label = f'{i+1}{name[0]}' if same else name[0] if tiny else name
             label_width = QFontMetricsF(label_font).horizontalAdvance(label)+1
@@ -642,7 +656,7 @@ class Hud(QWidget):
             x = edge+(span-group)*.5
             offset = (8 if h >= 48 else 7)*scale if more else 0.
             p.setFont(label_font)
-            p.setPen(glass.blend(accent, '#f0f9ff', strength*.38))
+            p.setPen(ink(glass.blend(accent, '#f8fcff', strength*.24)))
             p.drawText(QRectF(x, -offset, label_width, h), Qt.AlignCenter, label)
             x += label_width+gap
             if show_reason:
@@ -650,12 +664,12 @@ class Hud(QWidget):
                 text = short+' '+lane.remaining if lane.reason in LIMITS and not more else lane.reason
                 if QFontMetricsF(label_font).horizontalAdvance(text) > value_width:
                     text = short
-                p.setPen(QColor('#ffb8b3' if lane.reason == '输出失败' else '#f2f8ff'))
+                p.setPen(ink('#ffdddc' if lane.reason == '输出失败' else '#f2f8ff'))
                 face = label_font
             else:
                 text = lane.rate if active else lane.key or '—'
                 face = value_font if active else label_font
-                p.setPen(QColor('white' if active else '#d6e2ef' if lane.key else '#9eafc3'))
+                p.setPen(ink('white' if active else '#edf4fc' if lane.key else '#cad8e7'))
             metrics = QFontMetricsF(face)
             if active and text.endswith('.0') and metrics.horizontalAdvance(text) > value_width:
                 text = text[:-2]
@@ -672,7 +686,7 @@ class Hud(QWidget):
             p.drawText(QRectF(x, -offset, value_width, h), Qt.AlignCenter, text)
             if show_unit:
                 p.setFont(unit_font)
-                p.setPen(QColor('#c1d1e3'))
+                p.setPen(ink('#e2edf9'))
                 p.drawText(QRectF(x+value_width+gap, -offset, unit_width, h), Qt.AlignCenter, 'CPS')
             if more:
                 detail_font = font(round((11 if h < 48 else 12)*scale), 500)
@@ -680,7 +694,7 @@ class Hud(QWidget):
                 if mf.horizontalAdvance(more) > span-6*scale:
                     more = more.split(' · ')[0]
                 p.setFont(detail_font)
-                p.setPen(QColor('#dce8f7'))
+                p.setPen(ink('#edf5ff'))
                 if mf.horizontalAdvance(more) <= span-4*scale:
                     p.drawText(QRectF(edge, (10 if h >= 48 else 8)*scale, span, h), Qt.AlignCenter, more)
             if lane.progress is not None and details:
@@ -692,10 +706,10 @@ class Hud(QWidget):
 
         if not preview and self._light[0] and not glass.SOLID and glass.QUALITY == 'fine':
             gleam = QLinearGradient((self._glint-.28)*w, 0, (self._glint+.28)*w, 0)
-            for pos, tint, alpha in ((0, '#89d9ff', 70), (.5, '#e1fbff', 198),
-                                     (1, '#89d9ff', 70)):
+            for pos, tint, alpha in ((0, '#89d9ff', 36), (.5, '#e1fbff', 138),
+                                     (1, '#89d9ff', 36)):
                 gleam.setColorAt(pos, color(tint, alpha*self._light[0]))
-            box(p, r, radius, Qt.NoBrush, QBrush(gleam), 1.5)
+            box(p, r, radius, Qt.NoBrush, QBrush(gleam), 1.15)
         if not preview and self.editing:
             inset = min(15, radius*.37+5)
             p.setPen(QPen(QColor('#c0e6ff'), 1.7, Qt.SolidLine, Qt.RoundCap))
