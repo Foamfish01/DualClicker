@@ -120,6 +120,19 @@ class FrostTests(unittest.TestCase):
             self.assertFalse(veil.isVisible())
             self.assertIsNone(veil.departing)
 
+    def test_collapsing_the_owner_during_exit_drops_the_old_frame(self):
+        with patch.object(glass, 'motion_enabled', return_value=True):
+            self.sheet.open()
+            veil = self.owner._frost
+            veil.fade.setCurrentTime(veil.fade.duration())
+            self.sheet.reject()
+            self.assertIsNotNone(veil.departing)
+            self.owner.resize(242, 120)
+            self.app.processEvents()
+            self.assertIsNone(veil.departing)
+            self.assertTrue(veil.image.isNull())
+            self.assertFalse(veil.isVisible())
+
     def test_cache_resize_and_theme_change(self):
         self.sheet.open()
         veil = self.owner._frost

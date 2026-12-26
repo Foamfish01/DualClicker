@@ -4,12 +4,12 @@ import unittest
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QVBoxLayout, QWidget
 
-from speed_range import Range, _spring
+from speed_range import Range, _spring, _surface
 
 
 class RangeTests(unittest.TestCase):
@@ -193,9 +193,11 @@ class RangeTests(unittest.TestCase):
     def test_flat_mode_bypasses_refraction_and_theme_invalidates_cache(self):
         s = self.slider
         with (patch('glass.QUALITY', 'flat'), patch('glass.DARK', True),
+              patch('glass.scene', create=True) as scene,
               patch.object(s, '_refract', wraps=s._refract) as refract):
             s.values = 1., 100.
             s.grab()
+            scene.assert_not_called()
             self.assertFalse(s._patches)
             refract.assert_not_called()
             dark_key = s._cache
@@ -206,6 +208,52 @@ class RangeTests(unittest.TestCase):
         with patch('glass.QUALITY', 'fine'), patch('glass.SOLID', False):
             s.grab()
             self.assertEqual(len(s._patches), 2)
+
+    def test_capsules_join_only_up_close_and_keep_separate_centres(self):
+        left = QRectF(12, 3, 17.6, 24.5)
+        for separation, linked in ((20, True), (23, True), (29, False)):
+            right = left.translated(separation, 0)
+            path = _surface(left, right)
+            self.assertTrue(path.contains(left.center()))
+            self.assertTrue(path.contains(right.center()))
+            self.assertEqual(path.contains((left.center()+right.center())/2), linked)
+            self.assertFalse(path.contains(left.topLeft()))
+
+    def test_high_dpi_scene_is_refracted_and_cache_tracks_origin_and_pixels(self):
+        s = self.slider
+        s.values = 1., 100.
+        origin = QPointF(30., 10.)
+        source = QPixmap(840, 180)
+        source.setDevicePixelRatio(2.)
+        blue, gold = QColor('#1666bf'), QColor('#f0b009')
+        source.fill(blue)
+        # The stripe lies just inside the unmagnified sample position.
+        x = origin.x()+s.position(1.)
+        with QPainter(source) as p:
+            p.fillRect(QRectF(x, 0, 4.5, 90), gold)
+
+        def sample():
+            patch_image = s._patches[0]
+            d = patch_image.width()/26.
+            return patch_image.pixelColor(round(18*d), round(8*d))
+
+        with (patch('glass.QUALITY', 'fine'), patch('glass.SOLID', False),
+              patch('glass.scene', return_value=(source, origin), create=True),
+              patch.object(s, '_refract', wraps=s._refract) as refract):
+            s.grab()
+            self.assertEqual(source.toImage().pixelColor(round(2*(x+5)), 40), blue)
+            self.assertGreater(sample().red(), 190)
+            s.grab()
+            self.assertEqual(refract.call_count, 2)
+            origin.setX(origin.x()+12)
+            s.grab()
+            self.assertEqual(sample(), blue)
+            previous = s._patches[0]
+            source.fill(gold)
+            s.grab()
+            self.assertEqual(sample(), gold)
+            self.assertEqual(previous.pixelColor(30, 24), blue)
+            self.assertEqual(refract.call_count, 6)
 
     def test_spring_is_frame_rate_independent_and_settles_after_a_stall(self):
         def sample(hz):

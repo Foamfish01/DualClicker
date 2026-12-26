@@ -7,10 +7,11 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtCore import (QEvent, QPointF, QRectF, QSize, Qt, Signal, QVariantAnimation,
                             QEasingCurve, QLocale)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient)
-from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QHBoxLayout, QLabel,
-                               QSizePolicy, QWidget)
+                           QPainterPath, QPen, QPixmap, QRadialGradient, QRegion)
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDoubleSpinBox, QHBoxLayout,
+                               QLabel, QLineEdit, QSizePolicy, QSpinBox, QWidget)
 from speed_range import Range
+from optics import field, refract
 
 INK = '#132944'
 TEXT = '#344b69'
@@ -143,49 +144,11 @@ def backdrop(p, r, radius=23):
     p.translate(r.topLeft())
     p.scale(r.width()/800, r.height()/530)
     base = QRectF(0, 0, 800, 530)
-    if DARK:
-        stops = [(0, '#0b1527'), (.46, '#101e34'), (1, '#071422')]
-        lights = [(123, 159, 337, '#2c569f', 164), (377, -8, 268, '#594aa2', 115),
-                  (784, 77, 366, '#008a89', 126), (472, 494, 346, '#1d5378', 98)]
-    else:
-        stops = [(0, '#eaf4ff'), (.56, '#d8eafd'), (1, '#ddf8f3')]
-        lights = [(47, 233, 324, '#78aeff', 215), (376, -18, 313, '#b6a5fa', 168),
-                  (777, 110, 286, '#58dfc7', 189), (432, 490, 314, '#77c5fa', 158)]
-    p.fillRect(base, linear(base, stops, True))
-    for spot in lights:
-        halo(p, *spot)
-    # Each curve uses one continuous gradient. A small specular edge gives
-    # the refracted strips a direction without piling up translucent bands.
-    for start, points, hue in [
-            (137, (225, -87, 421, 242, 848, -76), '#6388e6'),
-            (391, (220, 58, 535, 453, 856, 56), '#4782ee'),
-            (517, (228, 289, 536, 611, 864, 188), '#308fc3')]:
-        curve = QPainterPath(QPointF(-50, start))
-        curve.cubicTo(*points)
-        layer = QPainterPath(curve)
-        layer.lineTo(900, 580)
-        layer.lineTo(-60, 580)
-        layer.closeSubpath()
-        grad = QLinearGradient(180, start-119, 230, start+39)
-        grad.setColorAt(0, color('#9fd3ff' if DARK else 'white', 23 if DARK else 121))
-        grad.setColorAt(.38, color(hue, 16 if DARK else 50))
-        grad.setColorAt(1, color(hue, 0))
-        p.fillPath(layer, grad)
-        # Diffuse the crest into its surroundings. Keep the central controls
-        # clear of bright hairlines, even when resized to the narrow layout.
-        crest = '#b8e6ff' if DARK else '#ffffff'
-        for width, intensity in ((22, .08), (8, .13), (2.5, .22), (1., .57)):
-            pen = QLinearGradient(0, 0, 800, 0)
-            for x, weight in ((0., 1.), (.28, .19), (.54, .09), (.77, .27), (1., 1.)):
-                pen.setColorAt(x, color(crest, (72 if DARK else 240)*intensity*weight))
-            p.strokePath(curve, QPen(QBrush(pen), width))
-    if DARK:
-        halo(p, 427, 235, 298, '#111a2f', 180)
-        halo(p, 702, 442, 242, '#158ca1', 60)
-    else:
-        halo(p, 30, -24, 260, 'white', 200)
-        halo(p, 378, 268, 277, '#f6faff', 174)
-        halo(p, 691, 564, 233, '#ffe4cf', 145)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawImage(base, field(DARK))
+    halo(p, 99, -5, 222, '#0b1831' if DARK else '#ffffff', 156)
+    halo(p, 333, 218, 227, '#101830' if DARK else '#ffffff', 88)
+    halo(p, 703, 112, 176, '#071a31' if DARK else '#effffc', 94)
     p.restore()
     outline = linear(r, [(0, color('white', 145 if DARK else 253)),
                          (.55, color('#9cd7ff' if DARK else '#ffffff', 50 if DARK else 159)),
@@ -312,7 +275,14 @@ def animation(widget, callback, duration=170):
     return a
 
 
-def _surface(p, bg, origin, r, radius, *, edge_only=False):
+def scene(widget):
+    """The internal window scene before labels or interactive controls are drawn."""
+    window = widget.window()
+    texture = getattr(window, 'bg', None) or getattr(window, '_film', None)
+    return texture, widget.mapTo(window, QPointF())
+
+
+def _surface(p, bg, origin, r, radius):
     """Refract the window's own texture. Each band is one physical pixel.
 
     The offset and its first derivative vanish at both edges of the bevel.
@@ -323,15 +293,13 @@ def _surface(p, bg, origin, r, radius, *, edge_only=False):
     p.save()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     n = max(5, round(11*scale))
-    for i in range(n if edge_only else n+1):
+    for i in range(n+1):
         t = i/n
         inset = i/scale
         bend = 5.3 * 16*t*t*(1-t)*(1-t)
         rim = r.adjusted(inset, inset, -inset, -inset)
         path.clear()
         path.addRoundedRect(rim, radius-inset, radius-inset)
-        if edge_only:
-            p.setOpacity(.84*math.sin(math.pi*t)**.65)
         if i != n:
             # Restrict actual painting to a thin band, avoiding a full redraw
             # for every sample on large high-DPI panes.
@@ -351,19 +319,35 @@ class Panel(QWidget):
         self._light = QPointF()
         self._intensity = 0.
         self._fade = animation(self, self._light_level, 150)
+        self._follow = animation(self, self._move_light, 94)
         self.setAttribute(Qt.WA_Hover)
+
+    def _update_rim(self):
+        # Pointer light only travels along the perimeter. Repainting the
+        # entire panel would also repaint the speed editors on every frame.
+        r = self.rect()
+        self.update(QRegion(r).subtracted(QRegion(r.adjusted(16, 16, -16, -16))))
+
+    def _move_light(self, pos):
+        self._light = pos
+        self._update_rim()
 
     def _light_level(self, value):
         self._intensity = value
-        self.update()
+        self._update_rim()
 
     def event(self, e):
         if e.type() in (QEvent.HoverEnter, QEvent.HoverMove, QEvent.HoverLeave):
-            if self._fade.duration():
+            if self._fade.duration() and not SOLID:
                 leave = e.type() == QEvent.HoverLeave
                 if not leave:
-                    self._light = e.position()
-                    self.update()
+                    self._follow.stop()
+                    if e.type() == QEvent.HoverEnter:
+                        self._move_light(e.position())
+                    else:
+                        self._follow.setStartValue(self._light)
+                        self._follow.setEndValue(e.position())
+                        self._follow.start()
                 if e.type() != QEvent.HoverMove:
                     self._fade.stop()
                     self._fade.setStartValue(self._intensity)
@@ -387,43 +371,103 @@ class Panel(QWidget):
             if not SOLID:
                 shadow = QPainterPath()
                 shadow.addRect(QRectF(self.rect()))
-                shadow.addRoundedRect(r, 21, 21)
+                shadow.addRoundedRect(r, 25, 25)
                 p.setClipPath(shadow)
                 for i in (3, 2, 1):
-                    box(p, r.adjusted(-i, 1, i, 1.5+i), 21+i,
-                        color('#020819' if DARK else '#30689c', 14 if DARK else 8))
+                    box(p, r.adjusted(-i, 1, i, 1.5+i), 25+i,
+                        color('#020819' if DARK else '#1c4283', 19 if DARK else 12))
                 p.setClipping(False)
-            tint(p, r, 21, .99)
+            if SOLID or QUALITY == 'flat':
+                tint(p, r, 25)
+            else:
+                rim(p, r, 25)
             p.end()
         p = painter(self)
         p.drawPixmap(0, 0, self._surface)
         if self._intensity > .001 and self._fade.duration() and not SOLID:
-            g = QRadialGradient(self._light, 144)
-            g.setColorAt(0, color('white', 226*self._intensity))
-            g.setColorAt(1, color('white', 0))
-            box(p, r, 21, Qt.NoBrush, QBrush(g), 1.55)
+            glint(p, r, 25, self._light, self._intensity)
+            glint(p, r, 25, r.center()*2-self._light, self._intensity*.35)
         p.end()
 
 
-def keycap(p, r, radius, hover, down, accent, stop=False):
-    """Diffuse face, a hairline at the rim and a soft contact shadow."""
-    if SOLID:
-        box(p, r, radius, color('#203149' if DARK else '#ffffff'), color(accent, 155))
+def rim(p, r, radius, power=1.):
+    """Light catching two opposite arcs of glass. Leave the centre clear."""
+    def light(a):
+        return color('white', min(255, a*power*(.67 if DARK else 1.)))
+    edge = linear(r, [(0, light(239)), (.24, light(69)), (.55, light(24)),
+                      (.78, light(52)), (1, light(217))], True)
+    box(p, r, radius, Qt.NoBrush, edge, .95)
+
+
+def glint(p, r, radius, pos, strength):
+    """A travelling highlight on the curved shoulder, clear through the middle."""
+    spread = min(154., max(53., r.width()*.52))
+    glow = QRadialGradient(pos, spread)
+    glow.setColorAt(0., color('white', 239*strength))
+    glow.setColorAt(.46, color('#c5fbff', 103*strength))
+    glow.setColorAt(1., color('#95bfff', 0))
+    for inset, opacity, width in ((2.4, .13, 4.5), (.35, .97, 1.45)):
+        p.save()
+        p.setOpacity(p.opacity()*opacity)
+        box(p, r.adjusted(inset, inset, -inset, -inset),
+            radius-inset, Qt.NoBrush, QBrush(glow), width)
+        p.restore()
+
+
+def lens(p, widget, r, radius, kind='key', *, lift=1., compression=0.):
+    """Refract the scene below the control once per shape or texture change."""
+    if SOLID or QUALITY == 'flat':
+        box(p, r, radius, color('#203149' if DARK else '#ffffff'), color(MUTED, 95))
         return
-    face = '#aac9fc' if DARK else '#ffffff'
-    base = 27 if DARK else 125
-    lift = 1-down
-    shadow = '#030811' if DARK else '#2a4c7c'
-    box(p, r.translated(0, 1.35*lift), radius, color(shadow, 28*lift if DARK else 11*lift))
-    rim = linear(r, [(0, color('#c4deff' if DARK else '#ffffff', 59 if DARK else 252)),
-                     (.48, color('#8ca8cc', 40 if DARK else 56)),
-                     (1, color('#6384ad', 43 if DARK else 79))])
-    fill = linear(r, [(0, color(face, base+hover*(11 if DARK else 29))),
-                      (1, color(face, base-(7 if DARK else 28)))], True)
-    box(p, r, radius, fill, rim, .96)
-    if stop or hover > 0:
-        box(p, r, radius, color(accent, (10 if stop else 0)+hover*8),
-            color(accent, (38 if stop else 0)+hover*54), .9)
+    texture, origin = scene(widget)
+    if lift:
+        shadow = '#020b18' if DARK else '#0c417b'
+        p.save()
+        outside = QPainterPath()
+        outside.addRect(QRectF(widget.rect()))
+        outside.addRoundedRect(r, radius, radius)
+        p.setClipPath(outside, Qt.IntersectClip)
+        for grow, level in ((1.4, 14), (.45, 31)):
+            box(p, r.adjusted(-grow, .3, grow, grow+.9*lift), radius+grow,
+                color(shadow, level*lift*(1.6 if DARK else 1.)))
+        p.restore()
+    if (texture is not None and not texture.isNull()
+            and not getattr(widget.window(), 'resizing', False)):
+        at = r.translated(origin)
+        scale = widget.devicePixelRatioF() if QUALITY == 'fine' else 1.
+        key = texture.cacheKey(), at, scale, radius, kind, DARK, compression
+        if key != getattr(widget, '_lens_key', None):
+            widget._lens = refract(texture, at, radius, kind, DARK, scale, compression)
+            widget._lens_key = key
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(r, widget._lens)
+    rim(p, r, radius)
+
+
+class _FieldGlass:
+    """Draw the window material beneath Qt's editor, caret and focus state."""
+    def paintEvent(self, event):
+        if not SOLID and QUALITY != 'flat':
+            with QPainter(self) as p:
+                p.setRenderHint(QPainter.Antialiasing)
+                lens(p, self, QRectF(self.rect()).adjusted(1, 1, -1, -1), 11, lift=.38)
+        super().paintEvent(event)
+
+
+class Choice(_FieldGlass, QComboBox):
+    pass
+
+
+class Number(_FieldGlass, QSpinBox):
+    pass
+
+
+class Seconds(_FieldGlass, QDoubleSpinBox):
+    pass
+
+
+class TextField(_FieldGlass, QLineEdit):
+    pass
 
 
 class Button(QAbstractButton):
@@ -530,7 +574,7 @@ class Button(QAbstractButton):
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
         if self.anim.duration() and self.style in ('main', 'glass', 'bind', 'stop'):
-            self.light = event.position().x()
+            self.light = event.position()
             self.update()
 
     def paintEvent(self, event):
@@ -542,7 +586,7 @@ class Button(QAbstractButton):
         down = self.pressure if self.isEnabled() else 0
         inset = min(2.2, r.width()*.014)*down
         r.adjust(inset, 1.15*down, -inset, -.45*down)
-        rad = min(r.height()*.39, 16 if s in ('main','stop') else 12)
+        rad = min(r.height()*.5, 24 if s in ('main','stop') else 16)
         if s in ('main','glass','bind','stop'):
             r.adjust(.7, .1, -.7, -1.2)
             y = r.center().y()
@@ -551,32 +595,42 @@ class Button(QAbstractButton):
             ink = MUTED
             p.setOpacity(.76)
         if s == 'main':
-            if not SOLID:
-                shadow = '#030815' if DARK else '#1c438d'
-                for spread, strength in ((1.6, 16), (.65, 25)):
-                    box(p, r.adjusted(-spread, 1, spread, 1+spread), rad+spread,
-                        color(shadow, strength*(1-down)))
-            stops = ([(0, '#427cec'), (.58, '#326be1'), (1, '#2c5fd1')] if DARK else
-                     [(0, '#2469e5'), (.52, '#195bda'), (1, '#174ec0')])
-            edge = linear(r, [(0, '#4c84ea'), (.56, '#235dd1'), (1, '#184aad')], True)
-            box(p, r, rad, linear(r, stops, True), edge, .9)
-            if not SOLID:
-                box(p, r.adjusted(.65, .65, -.65, -.65), rad-.65, Qt.NoBrush,
-                    linear(r, [(0, color('white', 69)), (.42, color('white', 6)),
-                               (1, color('white', 22))]), .8)
-            ink = 'white'
+            if SOLID or QUALITY == 'flat':
+                box(p, r, rad, color('#1a5cd5'))
+                ink = 'white'
+            else:
+                lens(p, self, r, rad, 'action', lift=1.-down, compression=down)
+                ink = '#f4faff' if DARK else '#00368c'
+                wash = '#3287ff' if DARK else '#1574ff'
+                box(p, r, rad, linear(r, [(0., color(wash, 82 if DARK else 36)),
+                                         (1., color(wash, 116 if DARK else 78))], True),
+                    color(wash, 109), .85)
+                rim(p, r, rad, .72)
         elif s == 'switch':
             # Retain the thumb's leading edge when direction reverses.
             pos = self.pos
             stretch = math.sin(math.pi*pos)*3.4 + 1.4*down
             c = blend('#435774' if DARK else '#9eafc4', '#2f6add' if DARK else '#185bd5', pos)
-            box(p, QRectF(x-21, y-12, 42, 24), 12, c)
-            rim = QRectF(x-18.6+18*pos-stretch*.5, y-9.5, 19.2+stretch, 19)
-            box(p, rim.translated(0, 1), 9.5, color('#051835', 55))
-            box(p, rim, 9.5, color('white', 251))
+            track = QRectF(x-21, y-12, 42, 24)
+            thumb = QRectF(x-18.6+18*pos-stretch*.5, y-9.5, 19.2+stretch, 19)
+            if SOLID or QUALITY == 'flat':
+                box(p, track, 12, c)
+                box(p, thumb, 9.5, color('white'))
+            else:
+                path = QPainterPath()
+                path.addRoundedRect(track, 12, 12)
+                path.addRoundedRect(thumb, 9.5, 9.5)
+                p.fillPath(path, c)
+                lens(p, self, thumb, 9.5, 'thumb', lift=1.-down, compression=down)
+                box(p, thumb, 9.5, color('white', (99 if DARK else 54)*(1.-.75*down)))
+                rim(p, thumb, 9.5, 1.24)
         elif s in ('flat', 'mode', 'square','segment'):
             if s == 'segment':
-                ink = self.accent if self.isChecked() else TEXT
+                if self.isChecked():
+                    ink = (('#d0e8ff' if self.accent == BLUE else '#aefff0') if DARK
+                           else ('#084bab' if self.accent == BLUE else '#00645c'))
+                else:
+                    ink = TEXT
             opacity = 24 if self.isChecked() and s != 'segment' else 0
             box(p, r, rad, color(self.accent, opacity+h*18))
         else:
@@ -584,19 +638,21 @@ class Button(QAbstractButton):
                 ink = RED if self.isEnabled() else MUTED
             if s == 'bind' and not self.symbol:
                 ink = self.accent
-            keycap(p, r, rad, h, down, ink, s == 'stop' and self.isEnabled())
-        if s in ('main','glass','bind','stop') and h and self.anim.duration():
-            g = QRadialGradient(QPointF(self.light if self.light is not None else x, -5),
-                                min(r.width()*.62, 136))
-            g.setColorAt(0, color('white', (26 if s == 'main' else 21 if DARK else 62)*h))
-            g.setColorAt(1, color('white', 0))
-            box(p, r, rad, QBrush(g))
+            lens(p, self, r, rad, 'action' if s == 'stop' else 'key', lift=1.-down, compression=down)
+            if s == 'stop' and self.isEnabled():
+                box(p, r, rad, color(RED, 14), color(RED, 74))
+            if h:
+                box(p, r, rad, color(ink, 7*h), color(ink, 50*h))
+        if s in ('main','glass','bind','stop') and h and self.anim.duration() and not SOLID:
+            light = self.light if self.light is not None else QPointF(x, r.top())
+            glint(p, r, rad, light, h*(1.-.35*down))
+            glint(p, r, rad, r.center()*2-light, h*.46)
         if down:
             box(p, r, rad, color('#081733', 31*down))
             p.translate(0, down*.45)
         if self.hasFocus() and self.keyboard_focus:
             box(p, r, rad, Qt.NoBrush, color(self.accent, 226), 1.8)
-        p.setFont(self.font())
+        p.setFont(font(14, 600) if s == 'segment' and self.isChecked() else self.font())
         fm = p.fontMetrics()
         text = self.text()
         if s == 'bind':
@@ -672,9 +728,9 @@ class Stepper(QWidget):
         p = painter(self)
         rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         active = self.spin.hasFocus()
-        fill = color('#091526', 154 if active else 82) if DARK else color('#ffffff', 160 if active else 82)
-        stroke = color(self.accent, 193) if active else color('#7395b4', 69 if DARK else 53)
-        box(p, rect, 12, fill, stroke, 1.5 if active else .95)
+        lens(p, self, rect, 16, lift=.58)
+        if active:
+            box(p, rect, 16, color(self.accent, 9), color(self.accent, 191), 1.5)
         p.end()
 
 

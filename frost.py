@@ -68,9 +68,14 @@ class Frost(QWidget):
         owner.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if self.subject is not None and event.type() in (QEvent.Resize, QEvent.DevicePixelRatioChange):
-            self.setGeometry(obj.rect())
-            self.invalidate()
+        if event.type() in (QEvent.Resize, QEvent.DevicePixelRatioChange):
+            if self.subject is not None:
+                self.setGeometry(obj.rect())
+                self.invalidate()
+            elif self.isVisible():
+                # The old dialog frame no longer fits after switching to Mini.
+                self.fade.stop()
+                self._settled()
         return False
 
     def invalidate(self):

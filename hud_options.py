@@ -1,9 +1,9 @@
 """Embedded HUD controls. Preview data and backgrounds are fully synthetic."""
 from PySide6.QtCore import QRectF, QSize, Qt, QSignalBlocker
 from PySide6.QtGui import QColor, QPainterPath
-from PySide6.QtWidgets import (QApplication, QComboBox, QSlider, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QApplication, QSlider, QVBoxLayout, QWidget
 
-from glass import Button, label, linear, painter, row
+from glass import Button, Choice, Number, label, linear, painter, row
 from hud import ANCHORS, DEFAULT, DEFAULT_SHADE, MIN_SHADE, SIZES, Lane, _layout, screen_key
 
 
@@ -97,7 +97,7 @@ class HudOptions(QWidget):
 
         self.display = self._combo('显示器', [])
         self.anchor = self._combo('靠边位置', ['自由', '左上', '右上', '左下', '右下'])
-        self.margin = QSpinBox()
+        self.margin = Number()
         self.margin.setRange(0, 160)
         self.margin.setAccessibleName('边距')
         self.margin.setMinimumHeight(32)
@@ -131,7 +131,7 @@ class HudOptions(QWidget):
 
     @staticmethod
     def _combo(name, items):
-        combo = QComboBox()
+        combo = Choice()
         combo.addItems(items)
         combo.setAccessibleName(name)
         combo.setMinimumHeight(32)

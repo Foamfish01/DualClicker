@@ -36,6 +36,8 @@ def apply(options):
     app.setPalette(palette)
     icons = (Path(__file__).resolve().parent / 'assets').as_posix()
     field = base if glass.SOLID else ('rgba(16,32,52,116)' if dark else 'rgba(255,255,255,132)')
+    control = base if glass.QUALITY == 'flat' else 'transparent'
+    edge = border if glass.QUALITY == 'flat' else ('rgba(198,224,255,45)' if dark else 'rgba(65,101,144,42)')
     app.setStyleSheet(f"""
 QMenu, QComboBox, QAbstractItemView, QCheckBox, QTabBar, QSpinBox, QLineEdit,
 QPlainTextEdit, QTextEdit, QToolTip {{ font-family: "Microsoft YaHei"; }}
@@ -50,6 +52,9 @@ QListWidget, QLineEdit#config, QComboBox, QSpinBox, QDoubleSpinBox#seconds,
 QPlainTextEdit, QTextEdit {{
     background: {field}; border: 1px solid {border}; border-radius: 9px;
     color: {ink}; padding: 6px 9px; outline: none; selection-background-color: #2467ed;
+}}
+QComboBox, QSpinBox, QDoubleSpinBox#seconds, QLineEdit#config {{
+    background: {control}; border: 1px solid {edge}; border-radius: 11px;
 }}
 QListWidget:focus, QLineEdit#config:focus, QComboBox:focus, QSpinBox:focus,
 QDoubleSpinBox#seconds:focus, QPlainTextEdit:focus {{ border: 1px solid {accent}; }}

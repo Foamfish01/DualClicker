@@ -4,6 +4,7 @@ import time
 import glass
 
 from PySide6.QtCore import QTimer, QRectF, Qt, Signal
+from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import QButtonGroup, QMenu, QVBoxLayout, QWidget
 from glass import (ACCENTS, BRIGHTS, BUTTONS, CENTER, INK, LEFT, MUTED,
                    NAMES, Button, Panel, Range, Stepper,
@@ -79,21 +80,19 @@ class Segments(QWidget):
     def paintEvent(self, e):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        box(p, r, 12, color('#071429', 86) if glass.DARK else color('#486b91', 22))
         w = (self.width()-6)/self.segment_count
         a, b = self._edges
         height = self.height()-8-min(2.2, abs(a-b)*11)
         shape = QRectF(4+w*a, (self.height()-height)*.5, w*(1+b-a)-2, height)
+        # Cut the rail out behind the travelling glass instead of adding a
+        # second solid fill. The selected pill transmits the card beneath.
+        rail = QPainterPath()
+        rail.addRoundedRect(r, r.height()*.5, r.height()*.5)
+        rail.addRoundedRect(shape, shape.height()*.5, shape.height()*.5)
+        p.fillPath(rail, color('#010b1a', 109) if glass.DARK else color('#234576', 30))
+        glass.lens(p, self, shape, shape.height()*.5, 'pill', compression=abs(a-b))
         if not glass.SOLID:
-            for spread, alpha in ((1.5, 13), (.65, 18)):
-                box(p, shape.adjusted(-spread, .2, spread, .6+spread), 10+spread,
-                    color('#091c38', alpha))
-        if glass.DARK:
-            box(p, shape, 9.5, linear(shape, [(0, '#b144638b'), (1, '#95385474')], True),
-                color('#abcdf7', 58), .9)
-        else:
-            box(p, shape, 9.5, linear(shape, [(0, '#eaffffff'), (1, '#bcf5f9ff')], True),
-                color('white', 220), .85)
+            box(p, shape, shape.height()*.5, color('white', 22 if glass.DARK else 29))
         p.end()
 
 

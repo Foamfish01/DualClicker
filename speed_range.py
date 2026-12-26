@@ -10,6 +10,11 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage, QLinearGradient, QPaint
 from PySide6.QtWidgets import QApplication, QWidget
 
 
+# Logical half-sizes. The sample also covers the thin connection between caps.
+_RX, _RY = 8.8, 12.25
+_PX, _PY = 13, 14
+
+
 def _tint(color, alpha):
     c = QColor(color)
     c.setAlpha(alpha)
@@ -26,58 +31,66 @@ def _spring(value, velocity, target, dt, omega):
     return target + (x + b * dt) * decay, (velocity - omega * b * dt) * decay
 
 
-@lru_cache(maxsize=6)
-def _lens_map(stride, radius):
-    """Precompute a radial displacement once per scale / track width.
+@lru_cache(maxsize=4)
+def _lens_map(d):
+    """Sample through the curved capsule, returning to the rail at its edge.
 
-    The edge and centre meet the unwarped image with zero slope. The
-    itemgetter gathers premultiplied pixels in C rather than visiting
-    pixels from Python while the user is dragging.
+    The central lift bends the horizontal track. Higher curvature near the
+    bevel also pulls in the ticks. Gather the pixels in C during a drag.
     """
     offsets = []
-    for yy in range(2 * radius):
-        y = yy + .5 - radius
-        for xx in range(2 * radius):
-            x = xx + .5 - radius
-            r = math.hypot(x, y)
-            t = min(1., max(0., (1. - r / radius) / .86))
-            scale = 1. - radius * .235 * (4. * t * (1. - t)) ** 2 / r
-            offsets.append(round(yy + y * (scale - 1.)) * stride
-                           + round(xx + x * (scale - 1.)))
+    stride = 2*_PX*d
+    for yy in range(2*_PY*d):
+        y = (yy + .5)/d - _PY
+        cap = max(0., abs(y) - (_RY - _RX))
+        for xx in range(stride):
+            x = (xx + .5)/d - _PX
+            r = min(1., math.hypot(x, cap)/_RX)
+            core = 1. - r*r
+            bevel = (4*r*(1-r))**2
+            dx = .28*core - x*(.24*core + .21*bevel)
+            dy = 1.06*core - y*(.19*core + .14*bevel) - .35*bevel
+            offsets.append(round(yy+dy*d)*stride + round(xx+dx*d))
     return itemgetter(*offsets)
 
 
 def _surface(left, right):
-    """Keep two independent centres, smoothly join the facing edges."""
+    """Join the two vertical capsules along tangents to their facing shoulders."""
     path = QPainterPath()
     gap = right.left() - left.right()
-    if gap >= 7:
-        path.addEllipse(left)
-        path.addEllipse(right)
+    if gap >= 7.:
+        for rect in (left, right):
+            path.addRoundedRect(rect, rect.width()/2, rect.width()/2)
         return path
 
-    u = min(1., 1. - gap / 7.)
-    u = u * u * (3 - 2 * u)
-    angle = 54 * u
+    u = min(1., (7.-gap)/6.)
+    distance = min(left.height(), right.height()) * .445 * u*u*(3-2*u)
     cy = left.center().y()
-    mid = (left.right() + right.left()) / 2
-    neck = 6.4 * u
-    path.arcMoveTo(left, 180)
+    mid = (left.right()+right.left())/2
+
+    def cap(rect, side):
+        width = rect.width()
+        return QRectF(rect.left(), rect.top() if side < 0 else rect.bottom()-width, width, width)
+
+    def shoulder(rect, sign):
+        radius = rect.width()/2
+        angle = math.asin(max(0., (distance-rect.height()/2+radius)/radius))
+        x = rect.center().x() + sign*radius*math.cos(angle)
+        reach = min(abs(mid-x)*.8, distance*.42)
+        return x, sign*reach*math.sin(angle), reach*math.cos(angle), math.degrees(angle)
+
+    path.moveTo(left.center().x(), left.top())
     for side, first, second in ((-1, left, right), (1, right, left)):
-        span = (180 - angle) * (2 if side > 0 else 1)
-        path.arcTo(first, 180 if side < 0 else 180 - angle, -span)
-        start = path.currentPosition()
-        end = QPointF(second.center().x() + side * math.cos(math.radians(angle)) * second.width() / 2,
-                      cy + side * math.sin(math.radians(angle)) * second.height() / 2)
-        top = cy + side * neck
-        tangent = math.tan(math.radians(angle))
-        dx1 = min(abs(mid - start.x()) * .52, abs(top - start.y()) * tangent) * -side
-        dx2 = min(abs(mid - end.x()) * .52, abs(top - end.y()) * tangent) * side
-        path.cubicTo(start.x() + dx1, start.y() - side * abs(dx1) / tangent,
-                     mid + side * 1.3, top, mid, top)
-        path.cubicTo(mid - side * 1.3, top, end.x() + dx2, end.y() - side * abs(dx2) / tangent,
-                     end.x(), end.y())
-    path.arcTo(left, -angle, -(180 - angle))
+        x0, dx0, dy0, angle0 = shoulder(first, -side)
+        x1, dx1, dy1, angle1 = shoulder(second, side)
+        y = cy + side*distance
+        neck = cy + side*distance*.66
+        path.arcTo(cap(first, side), -side*90, angle0-90)
+        path.lineTo(x0, y)
+        path.cubicTo(x0+dx0, y-side*dy0, (x0+mid)/2, neck, mid, neck)
+        path.cubicTo((mid+x1)/2, neck, x1+dx1, y-side*dy1, x1, y)
+        path.arcTo(cap(second, side), (180 if side < 0 else 0)-angle1, angle1-180)
+        path.arcTo(cap(second, -side), 0 if side < 0 else 180, -90)
     path.closeSubpath()
     return path
 
@@ -343,40 +356,62 @@ class Range(QWidget):
         self.update()
 
     def _scale(self, lo, hi, cy, accent, dark, flat):
-        """Render the track into a supersampled transparent image."""
-        d = max(1 if flat else 2, math.ceil(self.devicePixelRatioF()))
-        key = self.size(), accent, dark, flat, d, lo, hi
+        """Only the two small lens patches need an opaque copy of the scene."""
+        import glass
+        source, origin = None, QPointF()
+        scene = getattr(glass, 'scene', None)
+        if not flat and scene:
+            source, origin = scene(self)
+        scene_key = source.cacheKey() if source is not None else None
+        minimum = 1 if flat else (3 if glass.QUALITY == 'fine' else 2)
+        d = max(minimum, min(4, math.ceil(self.devicePixelRatioF())))
+        key = self.size(), accent, dark, flat, d, lo, hi, scene_key, origin.x(), origin.y()
         if key == self._cache:
             return
         image = QImage(self.width() * d, self.height() * d, QImage.Format_ARGB32_Premultiplied)
         image.fill(Qt.transparent)
         image.setDevicePixelRatio(d)
-        p = QPainter(image)
-        p.setRenderHint(QPainter.Antialiasing)
-        for i in range(33):
-            x = 11 + (self.width() - 22) * i / 32
-            ink = accent if lo <= x <= hi else '#b3cbe3' if dark else '#637e9f'
-            p.setPen(QPen(_tint(ink, 126 if i % 4 == 0 else 73), .9))
-            p.drawLine(QPointF(x, cy + 5), QPointF(x, cy + (10 if i % 4 == 0 else 7.6)))
-        p.setPen(QPen(_tint('#c1d8f1' if dark else '#6886ab', 72 if flat else 57),
-                      3.6, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(11, cy), QPointF(self.width() - 11, cy))
-        p.setPen(QPen(QColor(accent), 3.6, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(lo, cy), QPointF(hi, cy))
-        p.end()
+        with QPainter(image) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            for i in range(33):
+                x = 11 + (self.width() - 22) * i / 32
+                ink = accent if lo <= x <= hi else '#b3cbe3' if dark else '#637e9f'
+                p.setPen(QPen(_tint(ink, 126 if i % 4 == 0 else 73), .9))
+                p.drawLine(QPointF(x, cy + 5), QPointF(x, cy + (10 if i % 4 == 0 else 7.6)))
+            p.setPen(QPen(_tint('#c1d8f1' if dark else '#6886ab', 72 if flat else 57),
+                          3.6, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(11, cy), QPointF(self.width() - 11, cy))
+            # The two colours meet under the glass, without a painted dot.
+            wash = QLinearGradient(lo-2.5, cy, hi+2.5, cy)
+            edge = 5./(hi-lo+5.)
+            for at, alpha in ((0., 0), (edge, 255), (1.-edge, 255), (1., 0)):
+                wash.setColorAt(at, _tint(accent, alpha))
+            p.setPen(QPen(wash, 3.6, Qt.SolidLine, Qt.FlatCap))
+            p.drawLine(QPointF(lo-2.5, cy), QPointF(hi+2.5, cy))
         self._rail = image
-        self._patches = () if flat else (self._refract(lo, cy), self._refract(hi, cy))
+        self._patches = () if flat else tuple(
+            self._refract(x, cy, source, origin) for x in (lo, hi))
         self._cache = key
 
-    def _refract(self, x, y):
-        image = self._rail
-        d = round(image.devicePixelRatio())
-        r = 11 * d
-        stride = image.width()
-        offset = (round(y * d) - r) * stride + round(x * d) - r
-        pixels = image.constBits().cast('I')
-        data = array('I', _lens_map(stride, r)(pixels[offset:]))
-        return QImage(data, 2 * r, 2 * r, QImage.Format_ARGB32_Premultiplied).copy()
+    def _refract(self, x, y, source, origin):
+        d = round(self._rail.devicePixelRatio())
+        w, h = 2*_PX, 2*_PY
+        image = QImage(w*d, h*d, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        image.setDevicePixelRatio(d)
+        with QPainter(image) as p:
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            if source is not None and not source.isNull():
+                scale = source.devicePixelRatioF()
+                sample = QRectF((origin.x()+x-_PX)*scale, (origin.y()+y-_PY)*scale, w*scale, h*scale)
+                p.drawPixmap(QRectF(0, 0, w, h), source, sample)
+            p.drawImage(QPointF(_PX-x, _PY-y), self._rail)
+        # The image owns its storage throughout. Release the writable view
+        # before handing the finished patch back to any Qt painter.
+        with image.bits().cast('I') as pixels:
+            pixels[:] = array('I', _lens_map(d)(pixels))
+        image.setDevicePixelRatio(1.)
+        return image
 
     def _tip_bounds(self, lo, hi, width):
         """Place transient feedback on unused rail, never over a handle or input."""
@@ -416,33 +451,33 @@ class Range(QWidget):
         rects = []
         for name, x in (('low', lo), ('high', hi)):
             active = not flat and self._handle in (name, 'both')
-            stretch = 1 + (.08 * abs(self._speed) + .03 * self._press if active else 0)
-            rx, ry = 9.6 * stretch, 9.6 / stretch
-            # Keep the core centred on its true value while the leading rim swells.
-            centre = x + self._speed * .65 if active else x
+            speed = self._speed if active else 0.
+            press = self._press if active else 0.
+            stretch = 1 + .16*abs(speed) + .055*press
+            rx, ry = _RX*stretch, _RY/math.sqrt(stretch)+.55*press
+            # At either end of the rail, let the trailing edge take up the strain.
+            centre = min(self.width()-rx-.55, max(rx+.55, x+speed*1.05))
             rects.append(QRectF(centre - rx, cy - ry, 2 * rx, 2 * ry))
         lens = _surface(*rects)
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform |
-                         QPainter.TextAntialiasing)
-        if flat:
-            p.drawImage(0, 0, self._rail)
-            p.fillPath(lens, QColor('#15293f' if dark else '#ffffff'))
-            p.setPen(QPen(QColor(accent), 1.3))
-            p.drawPath(lens)
-        else:
-            self._paint_glass(p, lens, rects, (lo + hi) / 2, cy, accent, dark)
-        p.setBrush(QColor(accent))
-        p.setPen(QPen(_tint('#16304c' if dark else 'white', 212), 1.1))
-        for x in (lo, hi):
-            p.drawEllipse(QPointF(x, cy), 4.4, 4.4)
-        if self.keyboard_focus:
-            focus = QColor(accent).lighter(126) if dark else QColor(accent).darker(124)
-            p.setPen(QPen(focus, 1.7))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(rects[self._handle == 'high'])
-        self._paint_tip(p, lo, hi, dark)
-        p.end()
+        with QPainter(self) as p:
+            p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform |
+                             QPainter.TextAntialiasing)
+            if flat:
+                p.drawImage(0, 0, self._rail)
+                p.fillPath(lens, QColor('#15293f' if dark else '#ffffff'))
+                p.setPen(QPen(QColor(accent), 1.6, Qt.SolidLine, Qt.RoundCap))
+                p.drawPath(lens)
+                for x in (lo, hi):
+                    p.drawLine(QPointF(x, cy-3.7), QPointF(x, cy+3.7))
+            else:
+                self._paint_glass(p, lens, rects, (lo + hi) / 2, cy, accent, dark)
+            if self.keyboard_focus:
+                focus = QColor(accent).lighter(126) if dark else QColor(accent).darker(124)
+                p.setPen(QPen(focus, 1.7))
+                p.setBrush(Qt.NoBrush)
+                rect = rects[self._handle == 'high']
+                p.drawRoundedRect(rect, rect.width()/2, rect.width()/2)
+            self._paint_tip(p, lo, hi, dark)
 
     def _paint_glass(self, p, lens, rects, mid, cy, accent, dark):
         outside = QPainterPath()
@@ -450,28 +485,31 @@ class Range(QWidget):
         outside.addPath(lens)
         p.setClipPath(outside)
         p.drawImage(0, 0, self._rail)
-        for width, alpha in ((4., 11), (1.8, 20)):
-            p.setPen(QPen(_tint('#1d4679', alpha), width))
-            p.drawPath(lens.translated(0, 1.4))
+        shade = '#030918' if dark else '#13345a'
+        for width, alpha, dy in ((5., 15, 1.7), (2.4, 35, 1.25), (2.2, 56, .05)):
+            p.setPen(QPen(_tint(shade, alpha), width))
+            p.drawPath(lens.translated(0, dy))
         p.setClipPath(lens)
         for i, rect in enumerate(rects):
             p.save()
             p.setClipRect(QRectF(0 if not i else mid, 0, mid if not i else self.width() - mid,
                                  self.height()), Qt.IntersectClip)
-            margin = rect.width() * .07
-            p.drawImage(rect.adjusted(-margin, -margin, margin, margin), self._patches[i])
+            centre = rect.center()
+            dx, dy = _PX*rect.width()/(2*_RX), _PY*rect.height()/(2*_RY)
+            p.drawImage(QRectF(centre.x()-dx, cy-dy, dx*2, dy*2), self._patches[i])
+            # A grazing reflection travels across the upper left shoulder.
+            light = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            for at, ink, alpha in ((0., 'white', 129), (.2, 'white', 38),
+                                   (.47, 'white', 5), (.72, accent, 14),
+                                   (.88, 'white', 46), (1., accent, 41)):
+                light.setColorAt(at, _tint(ink, alpha))
+            p.fillRect(rect.adjusted(-2, -1, 2, 1), light)
             p.restore()
         p.setClipping(False)
-        face = QLinearGradient(0, cy - 10, 0, cy + 10)
-        base = '#19314f' if dark else 'white'
-        face.setColorAt(0, _tint('#6583a3' if dark else 'white', 214))
-        face.setColorAt(.47, _tint(base, 130))
-        face.setColorAt(.86, _tint(base, 171))
-        face.setColorAt(1, _tint(accent, 42))
-        p.fillPath(lens, face)
-        edge = QLinearGradient(0, cy - 10, 0, cy + 10)
-        edge.setColorAt(0, _tint('white', 182 if dark else 255))
-        edge.setColorAt(.5, _tint('white', 84 if dark else 196))
-        edge.setColorAt(1, _tint(accent, 99))
-        p.setPen(QPen(edge, 1.1))
+        edge = QLinearGradient(0, cy-_RY, 0, cy+_RY)
+        edge.setColorAt(0, _tint('white', 237))
+        edge.setColorAt(.34, _tint('white', 162 if dark else 219))
+        edge.setColorAt(.69, _tint('#d9efff' if dark else '#395574', 103))
+        edge.setColorAt(1, _tint('#d9efff' if dark else 'white', 205))
+        p.setPen(QPen(edge, 1.05))
         p.drawPath(lens)

@@ -1,11 +1,11 @@
 """Compact native popup aligned to the tray on its own monitor."""
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QPixmap
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 import glass
 from glass import (ACCENTS, BLUE, INK, MUTED, RED, TEXT, TEAL, Button, animation,
-                   backdrop, box, color, font, icon, label, logo, painter, row, tint, tool)
+                   backdrop, box, color, font, icon, label, logo, painter, row, tool)
 from panels import Badge, Segments
 from shadows import WindowShadow
 from profiles import activate_profile
@@ -64,6 +64,7 @@ class TrayPanel(QWidget):
         super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.owner = owner
         self.setObjectName('quickPanel')
+        self.bg = self.bg_key = None
         self.setWindowTitle('DualClicker')
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedWidth(364)
@@ -217,11 +218,17 @@ class TrayPanel(QWidget):
     def paintEvent(self, e):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if not glass.SOLID and glass.QUALITY != 'flat':
-            p.setOpacity(.84)
-        backdrop(p, r)
-        p.setOpacity(1.)
-        tint(p, r, 23, .82)
+        scale = self.devicePixelRatioF()
+        key = self.size(), scale, glass.DARK, glass.SOLID, glass.QUALITY
+        if self.bg_key != key:
+            self.bg_key = key
+            self.bg = QPixmap(self.size()*scale)
+            self.bg.setDevicePixelRatio(scale)
+            self.bg.fill(Qt.transparent)
+            surface = painter(self.bg)
+            backdrop(surface, r)
+            surface.end()
+        p.drawPixmap(0, 0, self.bg)
         a, b = self.lanes
         box(p, QRectF(29, a.y()+a.height()+4, self.width()-58, 1), .5, color(MUTED, 42))
         p.end()

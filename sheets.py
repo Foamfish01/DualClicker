@@ -1,6 +1,6 @@
 """Shared sheet window for secondary actions."""
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QPainter, QPixmap
+from PySide6.QtGui import QBrush, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect,
                                QStackedWidget, QVBoxLayout)
 
@@ -53,11 +53,6 @@ class Sheet(QDialog):
                 glass._surface(p, texture, QPointF(), r, 26)
             else:
                 box(p, r, 26, QBrush(texture))
-            # Apply alpha once to the completed lens. The individual
-            # refraction bands overlap by a pixel at fractional scales.
-            p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-            p.fillRect(self.rect(), glass.color('white', 207))
-            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         tint(p, r, 26, 1.37)
         p.end()
         return film

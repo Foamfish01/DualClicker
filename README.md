@@ -32,14 +32,14 @@ Windows 双通道鼠标连点工具，作者 [Foamfish01](https://github.com/Foa
 拖窄主窗口可按标签切换通道，拖矮时先显示两路速度和按键，再继续拖矮就进入迷你窗口。按 `Ctrl+M` 切换窗口大小，`Ctrl+,` 打开设置。最小化收至任务栏，有系统托盘时点关闭会收进托盘。单击或右键点击托盘图标可控制热键、停止点击、载入方案或退出，双击回到主窗口。
 
 <p align="center">
-  <img src="docs/images/dark.png" width="720" alt="深色主题下的 DualClicker 主窗口">
+  <img src="docs/images/dark.png" width="720" alt="深色主题下拖动通道二的速度上限，透明滑块折射下方轨道">
 </p>
 <p align="center">
   <img src="docs/images/tray-dark.png" width="310" alt="托盘快捷面板">
   <img src="docs/images/settings-dark.png" width="364" alt="外观与玻璃效果设置">
 </p>
 
-绑定按键、打开设置或预演时，后面的窗口会逐渐模糊。按 `Esc` 回到上一层。可在「设置 → 外观」切换浅色、深色或跟随系统，调整玻璃效果，或开启减少动态效果和高对比实色背景。
+主窗、托盘和弹窗使用不透明底板。透明控件只折射窗内图案，拖动速度滑块时，下面的轨道和刻度会随弧面弯折。两个滑块靠近时连成一体，拉开即可分别调节。绑定按键、打开设置或预演时，后面的窗口会逐渐模糊。按 `Esc` 回到上一层。可在「设置 → 外观」切换浅色、深色或跟随系统，调整玻璃效果，或开启减少动态效果和高对比实色背景。
 
 <p align="center">
   <img src="docs/images/frost.png" width="762" alt="绑定触发键时，主窗口虚化，弹窗保持清晰">
@@ -74,7 +74,7 @@ python -m pip install -r requirements.txt
 python auto_clicker.py
 ```
 
-测试使用模拟输出和临时配置。Pillow 已包含在运行依赖中。构建单文件 EXE 和 ZIP 还需安装 PyInstaller。
+测试使用模拟输出和临时配置。运行依赖包含 NumPy 和 Pillow，分别用于计算折射和高斯模糊。构建单文件 EXE 和 ZIP 还需安装 PyInstaller。
 
 ```powershell
 python -m unittest discover -s tests -v

@@ -5,9 +5,10 @@ import unittest
 from pathlib import Path
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QImage, QPainter, QPainterPath
+from PySide6.QtWidgets import QDialog
 from auto_clicker import ClickerApp, application, font
 from settings import load_session
 
@@ -35,26 +36,73 @@ class WindowTests(unittest.TestCase):
         self.win.deleteLater()
         self.app.processEvents()
 
-    def test_glass_refraction_keeps_the_panel_rim_translucent(self):
+    def assert_opaque_window(self, widget):
+        self.app.processEvents()
+        self.assertTrue(widget.isVisible())
+        self.assertEqual(widget.windowOpacity(), 1.)
+        frame = widget.grab().toImage().convertToFormat(QImage.Format_Alpha8)
+        width, height = frame.width(), frame.height()
+        stride, pixels = frame.bytesPerLine(), bytes(frame.constBits())
+        # Generate an independent coverage mask. Check every fully covered
+        # pixel up to the outer rim, excluding only the antialiased contour.
+        dpr = frame.devicePixelRatio()
+        mask = QImage(frame.size(), QImage.Format_Alpha8)
+        mask.setDevicePixelRatio(dpr)
+        mask.fill(0)
+        path = QPainterPath()
+        rect = QRectF(widget.rect())
+        if isinstance(widget, QDialog):
+            path.addRoundedRect(rect.adjusted(2, 2, -2, -3), 26, 26)
+        else:
+            path.addRoundedRect(rect.adjusted(1, 1, -1, -1), 23, 23)
+        with QPainter(mask) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.fillPath(path, Qt.white)
+        coverage = bytes(mask.constBits())
+        self.assertGreater(coverage.count(255), width*height*.85)
+        for y in range(height):
+            span = coverage[y*stride:y*stride+width]
+            edge = span.find(b'\xff')
+            if edge == -1:
+                continue
+            row = pixels[y*stride+edge:y*stride+span.rfind(b'\xff')+1]
+            if row.count(255) != len(row):
+                i = next(i for i, a in enumerate(row) if a != 255)
+                self.fail(f'Window leaks at ({i+edge}, {y}), alpha={row[i]}, DPR={dpr}')
+        for y in (0, height-1):
+            for x in (0, width-1):
+                self.assertEqual(pixels[y*stride+x], 0, 'Rounded corners must stay clear')
+        # The shadow is a separate surface, not part of the opaque window body.
+        shadow = widget.shadow.grab().toImage().convertToFormat(QImage.Format_Alpha8)
+        column = bytes(shadow.constBits())[shadow.width()//2::shadow.bytesPerLine()]
+        self.assertEqual(column[len(column)//2], 0)
+        self.assertTrue(0 < max(column) < 255)
+
+    def test_opaque_window_bodies_and_transparent_corners(self):
         w = self.win
         w.resize(788, 510)
         for theme in ('light', 'dark'):
-            w.set_appearance(theme=theme, quality='fine')
-            self.app.processEvents()
-            w.settle_resize()
-            frame = w.grab().toImage()
-            ratio = frame.devicePixelRatio()
-            panel = w.panels[0]
-            # Both samples are in empty glass just above the channel title.
-            pt = panel.mapTo(w, QPoint(panel.width()//2, 2))
-            def alpha(depth):
-                return frame.pixelColor(round(pt.x()*ratio), round((pt.y()+depth)*ratio)).alpha()
-            self.assertLess(abs(alpha(5)-alpha(13)), 5)
-            self.assertLess(alpha(5), 250)
-            self.assertGreater(alpha(5), 200)
-        w.set_appearance(solid=True)
-        self.assertEqual(w.grab().toImage().pixelColor(round(pt.x()*ratio),
-                         round((pt.y()+5)*ratio)).alpha(), 255)
+            for quality in ('fine', 'balanced', 'flat'):
+                w.set_appearance(theme=theme, quality=quality, solid=False, reduced=True)
+                w.settle_resize()
+                with self.subTest(theme=theme, quality=quality, window='main'):
+                    self.assert_opaque_window(w)
+                for open_sheet in (w.open_settings, w.open_profiles, w.open_preview):
+                    with self.subTest(theme=theme, quality=quality, window=open_sheet.__name__):
+                        open_sheet()
+                        try:
+                            if hasattr(w.dialog, 'timeline'):
+                                w.dialog.timeline.stop()
+                            self.assert_opaque_window(w.dialog)
+                        finally:
+                            w.dialog.reject()
+                            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+                with self.subTest(theme=theme, quality=quality, window='tray'):
+                    w.quick.show_at(QPoint(100, 100))
+                    try:
+                        self.assert_opaque_window(w.quick)
+                    finally:
+                        w.quick.hide()
 
     def test_hud_toggle_resize_and_lock(self):
         w = self.win

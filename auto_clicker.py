@@ -11,7 +11,7 @@ import targets
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit,
-                               QComboBox, QMenu, QScrollArea, QSizePolicy,
+                               QMenu, QScrollArea, QSizePolicy,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 from click_engine import Engine
 from glass import (BLUE, CENTER, INK, MUTED, RED, TEAL, TEXT, Button, Range, backdrop,
@@ -72,7 +72,7 @@ class PreviewSheet(Sheet):
         self.timeline = Preview(engine.channels, engine.link_mode, engine.shared_limit)
         self.stack.addWidget(self.timeline)
         bar = row(8)
-        self.comparison = QComboBox()
+        self.comparison = glass.Choice()
         self.comparison.setAccessibleName('对照节奏')
         for key, name in [('current', '当前节奏'), ('fixed', '固定对照'), ('smooth', '平滑对照')]:
             self.comparison.addItem(name, key)
@@ -966,17 +966,14 @@ class ClickerApp(QWidget):
             backdrop(p, QRectF(self.rect()).adjusted(1, 1, -1, -1))
             p.end()
             if lenses:
-                # Bend the background before applying window transparency.
-                # Repainting these strips on top would make an opaque ring
-                # when a dark window sits on a light desktop, and vice versa.
+                # Share this single refracted base with all foreground layers.
                 original = QPixmap(self.bg)
                 p = painter(self.bg)
+                p.setRenderHint(p.RenderHint.SmoothPixmapTransform)
                 for lens in lenses:
-                    glass._surface(p, original, QPointF(), lens, 21, edge_only=True)
+                    p.drawImage(lens, glass.refract(original, lens, 25, 'panel', glass.DARK, scale))
                 p.end()
         p = painter(self)
-        if not glass.SOLID and glass.QUALITY != 'flat':
-            p.setOpacity(.86 if glass.DARK else .84)
         p.drawPixmap(0, 0, self.bg)
         p.end()
 

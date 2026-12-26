@@ -3,11 +3,12 @@ from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QFileDialog, QFormLayout, QGridLayout, QScrollArea,
-                               QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 import appearance
-from glass import BLUE, INK, MUTED, RED, Button, box, color, font, icon, label, linear, painter, row, tool
+from glass import (BLUE, INK, MUTED, RED, Button, Choice, Number, Seconds, box,
+                   color, font, icon, label, linear, painter, row, tool)
 from hud_options import HudOptions
 from profiles import profile_summary
 from settings import (backup_path, engine_data, preview_backup, restore_backup,
@@ -20,7 +21,7 @@ LINKS = {'independent': '各自触发', 'exclusive': '后按优先', 'alternate'
 
 
 def combo(choices, value, name):
-    box = QComboBox()
+    box = Choice()
     box.setAccessibleName(name)
     for key, title in choices.items():
         box.addItem(title, key)
@@ -29,7 +30,7 @@ def combo(choices, value, name):
 
 
 def number(name, value, upper, off='不限', seconds=False):
-    field = QDoubleSpinBox() if seconds else QSpinBox()
+    field = Seconds() if seconds else Number()
     field.setAccessibleName(name)
     field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     field.setMinimumWidth(112)

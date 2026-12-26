@@ -6,10 +6,10 @@ from time import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog,
                                QListWidget, QListWidgetItem, QMenu)
 
-from glass import BLUE, MUTED, RED, TEXT, Button, icon, label, painter, row, tool
+from glass import BLUE, MUTED, RED, TEXT, Button, TextField, icon, label, painter, row, tool
 from settings import (backup_path, export_profile, import_profile, preview_backup,
                       restore_backup, save_profiles, validate_config)
 from sheets import Sheet
@@ -142,7 +142,7 @@ def undo_profile(owner):
 
 
 def _field(placeholder):
-    box = QLineEdit()
+    box = TextField()
     box.setObjectName('config')
     box.setAccessibleName(placeholder)
     box.setPlaceholderText(placeholder)
