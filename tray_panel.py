@@ -1,5 +1,5 @@
 """Compact native popup aligned to the tray on its own monitor."""
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QPixmap
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
@@ -9,6 +9,45 @@ from glass import (ACCENTS, BLUE, INK, MUTED, RED, TEXT, TEAL, Button, animation
 from panels import Badge, Segments
 from shadows import WindowShadow
 from profiles import activate_profile
+
+
+class HotkeyControls(QWidget):
+    """Keep the switch centred even when a running task ends under the pointer."""
+    def __init__(self, owner, *, compact=False):
+        super().__init__()
+        height, width, gap = (42, 86, 7) if compact else (52, 98, 10)
+        self.setFixedHeight(height)
+        self.setMaximumWidth(340 + 2*(width+gap))
+        self.toggle = Button(style='main', height=height)
+        self.toggle.setMinimumWidth(130)
+        self.toggle.clicked.connect(owner.primary_action)
+        self.stop = Button('停止本次', style='stop', height=36 if compact else 40,
+                           tip='停止两路任务，保留热键  Esc')
+        self.stop.setFixedWidth(width)
+        self.stop.setAccessibleName('停止本次')
+        self.stop.setAccessibleDescription(self.stop.toolTip())
+        self.stop.clicked.connect(owner.stop_all)
+        # Moving over the app can itself stop output. A click aimed at the
+        # disappearing stop button must never land on the hotkey switch.
+        policy = self.stop.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.stop.setSizePolicy(policy)
+        self.stop.hide()
+        self.stop.setEnabled(False)
+        layout = row(0)
+        layout.addSpacing(width+gap)
+        layout.addWidget(self.toggle, 1)
+        layout.addSpacing(gap)
+        layout.addWidget(self.stop)
+        self.setLayout(layout)
+
+    def sizeHint(self):
+        return QSize(self.maximumWidth(), self.height())
+
+    def sync(self, state, running):
+        self.toggle.set_hotkey_state(state)
+        self.stop.setEnabled(running)
+        self.stop.setVisible(running)
 
 
 class Lane(QWidget):
@@ -63,6 +102,7 @@ class TrayPanel(QWidget):
     def __init__(self, owner):
         super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.owner = owner
+        self.engine = owner.engine
         self.setObjectName('quickPanel')
         self.bg = self.bg_key = None
         self.setWindowTitle('DualClicker')
@@ -88,14 +128,9 @@ class TrayPanel(QWidget):
         self.lanes = [Lane(owner, i) for i in (0, 1)]
         for lane in self.lanes:
             layout.addWidget(lane)
-        actions = row(8)
-        self.toggle = Button('开启热键', 'power', 'main', 42)
-        self.toggle.clicked.connect(self.toggle_enabled)
-        self.stop = Button('停止点击', 'stop', 'stop', 42)
-        self.stop.clicked.connect(owner.stop_all)
-        actions.addWidget(self.toggle)
-        actions.addWidget(self.stop)
-        layout.addLayout(actions)
+        self.run_controls = HotkeyControls(owner, compact=True)
+        self.toggle, self.stop = self.run_controls.toggle, self.run_controls.stop
+        layout.addWidget(self.run_controls, 0, Qt.AlignHCenter)
         self.quick = row(5)
         layout.addLayout(self.quick)
         self.picks = []
@@ -142,18 +177,14 @@ class TrayPanel(QWidget):
     def sync_theme(self, animate=False):
         self.themes.select(tuple(self.modes).index(self.owner.options.get('theme', 'system')), animate)
 
-    def toggle_enabled(self):
-        self.owner.primary_action()
-
     def refresh(self):
+        e = self.engine
+        self.run_controls.sync(e.enabled if self.owner.has_trigger() else None,
+                               any(ch.run for ch in e.channels))
+        self.toggle.setEnabled(not e.blocked)
         if not self.isVisible():
             return
         self.badge.put(*self.owner.status.state)
-        e = self.owner.engine
-        self.toggle.symbol = self.owner.toggle.symbol
-        self.toggle.setText(self.owner.toggle.text())
-        self.toggle.setEnabled(not e.blocked)
-        self.stop.setEnabled(any(ch.run for ch in e.channels))
         for lane in self.lanes:
             lane.refresh()
 

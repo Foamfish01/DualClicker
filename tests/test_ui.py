@@ -9,6 +9,7 @@ from PySide6.QtCore import QEvent, QPoint, QRectF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QFontDatabase, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QDialog
+import glass
 from auto_clicker import ClickerApp, application, font
 from settings import load_session
 
@@ -33,7 +34,9 @@ class WindowTests(unittest.TestCase):
     def tearDown(self):
         self.win.quit_app()
         self.win.hide()
+        self.win.hud.deleteLater()
         self.win.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
 
     def assert_opaque_window(self, widget):
@@ -103,6 +106,80 @@ class WindowTests(unittest.TestCase):
                         self.assert_opaque_window(w.quick)
                     finally:
                         w.quick.hide()
+
+    def test_hotkey_state_and_next_action_match_across_surfaces(self):
+        w = self.win
+        w.quick.show_at(QPoint(150, 80))
+        self.app.processEvents()
+
+        def check(title, action, badge):
+            self.assertEqual(w.status.state, badge)
+            self.assertEqual(w.quick.badge.state, badge)
+            for window in (w, w.quick):
+                self.assertEqual(window.toggle.text(), title)
+                self.assertEqual(window.toggle.toolTip(), action)
+                self.assertEqual(window.toggle.accessibleName(), action)
+                self.assertFalse(window.stop.isVisible())
+                self.assertFalse(window.stop.isEnabled())
+
+        check('绑定触发键', '绑定触发键', ('未绑定', glass.MUTED))
+        key = dict(kind='key', key='f6', label='F6')
+        w.engine.bind(0, key)
+        w.refresh()
+        check('热键已关闭', '开启热键', ('已关闭', glass.RED))
+        w.quick.toggle.click()
+        check('热键已开启', '关闭热键', ('待命', glass.GREEN))
+        w.toggle.click()
+        check('热键已关闭', '开启热键', ('已关闭', glass.RED))
+        w.engine.bind(0, None)
+        w.refresh()
+        check('绑定触发键', '绑定触发键', ('未绑定', glass.MUTED))
+
+    def test_stop_area_never_becomes_a_switch_hit_target(self):
+        w = self.win
+        key = dict(kind='key', key='f6', label='F6')
+        w.engine.bind(0, key)
+        w.engine.configure_tasks([dict(trigger_mode='toggle', delay_ms=60_000), {}])
+        w.toggle.click()
+
+        def check_position(window):
+            self.app.processEvents()
+            switch = window.toggle
+            center = switch.mapTo(window, switch.rect().center())
+            self.assertLessEqual(abs(center.x()-window.rect().center().x()), 1)
+            self.assertTrue(130 <= switch.width() <= 340)
+            self.assertEqual(switch.text(), '热键已开启')
+            self.assertTrue(window.rect().contains(switch.mapTo(window, switch.rect().bottomRight())))
+            return center
+
+        for size in ((1040, 690), (788, 510), (396, 500), (396, 264), (396, 160), None):
+            with self.subTest(size=size or 'tray'):
+                window = w if size else w.quick
+                if size:
+                    w.resize(*size)
+                else:
+                    w.quick.show_at(QPoint(150, 80))
+                before = check_position(window)
+                self.assertFalse(window.stop.isVisible())
+                w.engine.input(key, True)
+                w.engine.input(key, False)
+                w.refresh()
+                self.assertEqual(check_position(window), before)
+                stop = window.stop
+                self.assertTrue(stop.isVisible() and stop.isEnabled())
+                self.assertEqual(stop.text(), '停止本次')
+                self.assertIn('保留热键', stop.toolTip())
+                self.assertIn('Esc', stop.toolTip())
+                self.assertTrue(window.rect().contains(stop.mapTo(window, stop.rect().bottomRight())))
+                target = stop.mapTo(window, stop.rect().center())
+                self.assertIs(window.childAt(target), stop)
+                # The window guard can end a task as the pointer approaches.
+                w.engine.stop_all('窗口保护')
+                w.refresh()
+                self.assertEqual(check_position(window), before)
+                self.assertFalse(stop.isVisible())
+                self.assertIsNot(window.childAt(target), window.toggle)
+                self.assertTrue(w.engine.enabled)
 
     def test_hud_toggle_resize_and_lock(self):
         w = self.win

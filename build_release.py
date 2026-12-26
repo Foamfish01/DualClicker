@@ -26,7 +26,7 @@ def main(preview=False):
     if not logo(256).save(str(build/'icon.png')):
         raise RuntimeError('无法生成图标')
     Image.open(build/'icon.png').save(build/'icon.ico', sizes=[
-        (s, s) for s in [16, 24, 32, 48, 64, 128, 256]])
+        (s, s) for s in [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]])
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--onefile', '--windowed',
                     '--noconfirm', '--noupx', '--name', 'DualClicker',
                     *(arg for name in assets for arg in ('--add-data', str(root/'assets'/name)+';assets')),

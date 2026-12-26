@@ -21,7 +21,7 @@ from preview import Preview
 from profiles import Profiles
 from sheets import Sheet
 from shadows import WindowShadow
-from tray_panel import TrayPanel
+from tray_panel import HotkeyControls, TrayPanel
 from window_frame import WindowFrame
 from settings import (atomic_save, config_dir, engine_data, load_engine, load_profiles,
                       load_session, read_json, save_session)
@@ -113,7 +113,7 @@ class ClickerApp(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         icon = QIcon()
-        for size in (16, 24, 32, 48, 64, 128, 256):
+        for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
             icon.addPixmap(logo(size))
         self.setWindowIcon(icon)
         self.test, self.home = test, home if home is not None else config_dir()
@@ -338,15 +338,9 @@ class ClickerApp(QWidget):
         self.mini_summary.setAlignment(CENTER)
         self.mini_summary.hide()
         self.stack.addWidget(self.mini_summary)
-        actions = row(12)
-        actions.setContentsMargins(3, 0, 3, 0)
-        self.toggle = Button('绑定触发键', 'key', 'main', 52)
-        self.toggle.clicked.connect(self.primary_action)
-        self.stop = Button('停止点击', 'stop', 'stop', 52, tip='停止两路点击  Esc')
-        self.stop.clicked.connect(self.stop_all)
-        actions.addWidget(self.toggle, 3)
-        actions.addWidget(self.stop, 2)
-        self.stack.addLayout(actions)
+        self.run_controls = HotkeyControls(self)
+        self.toggle, self.stop = self.run_controls.toggle, self.run_controls.stop
+        self.stack.addWidget(self.run_controls, 0, Qt.AlignHCenter)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self.more_menu)
 
@@ -835,14 +829,10 @@ class ClickerApp(QWidget):
         name = self.engine.master['label'] if self.engine.master else '点击绑定'
         if self.master.text() != name:
             self.master.setText(name)
-        running = any(ch.run for ch in self.engine.channels)
-        self.stop.setEnabled(running)
+        active = [ch for ch in self.engine.channels if ch.run]
         enabled = self.engine.enabled
         bound = self.has_trigger()
-        title = '绑定触发键' if not bound else '关闭热键' if enabled else '开启热键'
-        self.toggle.symbol = 'power' if bound else 'key'
-        if self.toggle.text() != title:
-            self.toggle.setText(title)
+        self.run_controls.sync(enabled if bound else None, bool(active))
         if self.short:
             for i, (pace, key) in enumerate(self.compact_lanes):
                 ch = self.engine.channels[i]
@@ -858,8 +848,7 @@ class ClickerApp(QWidget):
                 ('通道一  ', '通道二  ')[i] + ('交替' if i and self.engine.link_mode == 'alternate'
                                               else (ch.trigger or {}).get('label', '未绑定'))
                 for i, ch in enumerate(self.engine.channels)))
-        if running:
-            active = [ch for ch in self.engine.channels if ch.run]
+        if active:
             if all(ch.delaying for ch in active):
                 self.status.put('倒计时', BLUE)
             elif all(ch.resting for ch in active):
@@ -873,9 +862,9 @@ class ClickerApp(QWidget):
         elif enabled and self.engine.waiting_release:
             self.status.put('请松键', '#896019')
         elif enabled:
-            self.status.put('待命', BLUE)
+            self.status.put('待命', glass.GREEN)
         else:
-            self.status.put('已关闭', MUTED)
+            self.status.put('已关闭', RED)
 
         self.status.setToolTip(self.engine.pause_reason or self.status.state[0])
         if not self.message_timer.isActive():

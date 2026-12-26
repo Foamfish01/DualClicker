@@ -1,11 +1,12 @@
 """Shared vector materials, controls and channel panel."""
 import ctypes
 import math
+from time import perf_counter
 from pathlib import Path
 from PySide6.QtSvg import QSvgRenderer
 
 from PySide6.QtCore import (QEvent, QPointF, QRectF, QSize, Qt, Signal, QVariantAnimation,
-                            QEasingCurve, QLocale)
+                            QEasingCurve, QLocale, QTimer)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QRadialGradient, QRegion)
 from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDoubleSpinBox, QHBoxLayout,
@@ -18,6 +19,7 @@ TEXT = '#344b69'
 MUTED = '#526782'
 BLUE = '#145cce'
 TEAL = '#00796e'
+GREEN = '#087747'
 RED = '#bb3048'
 ACCENTS = [BLUE, TEAL]
 BRIGHTS = ['#2169e8', '#039c8e']
@@ -35,7 +37,7 @@ SOLID = False
 REDUCED = False
 QUALITY = 'fine'
 DARK_COLORS = {INK: '#f1f6ff', TEXT: '#dce6f6', MUTED: '#afc3db', BLUE: '#90bcff',
-               TEAL: '#64e4cd', RED: '#ff9ca7', '#896019': '#ffd087',
+               TEAL: '#64e4cd', GREEN: '#6ce6a1', RED: '#ff9ca7', '#896019': '#ffd087',
                BRIGHTS[0]: '#74adff', BRIGHTS[1]: '#47d6bc'}
 
 
@@ -146,9 +148,6 @@ def backdrop(p, r, radius=23):
     base = QRectF(0, 0, 800, 530)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     p.drawImage(base, field(DARK))
-    halo(p, 99, -5, 222, '#0b1831' if DARK else '#ffffff', 156)
-    halo(p, 333, 218, 227, '#101830' if DARK else '#ffffff', 88)
-    halo(p, 703, 112, 176, '#071a31' if DARK else '#effffc', 94)
     p.restore()
     outline = linear(r, [(0, color('white', 145 if DARK else 253)),
                          (.55, color('#9cd7ff' if DARK else '#ffffff', 50 if DARK else 159)),
@@ -239,12 +238,14 @@ def logo(size):
     if not svg.isValid():
         p = painter(pix)
         p.scale(size/64, size/64)
-        box(p, QRectF(1, 1, 62, 62), 15, color('#102447'))
-        p.setPen(QPen(color('#77dfe9'), 8, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(QRectF(12, 12, 40, 40), -35*16, 165*16)
+        box(p, QRectF(1, 1, 62, 62), 15, color('#1466ee'))
+        p.setPen(QPen(color('#99fff4'), 4.5, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(QRectF(11, 15, 26, 26), 30*16, 188*16)
+        p.drawArc(QRectF(3, 7, 42, 42), 15*16, 100*16)
         p.setBrush(color('white'))
         p.setPen(Qt.NoPen)
-        p.drawPolygon([QPointF(10, 24), QPointF(21, 55), QPointF(28, 43), QPointF(40, 37)])
+        p.drawPolygon([QPointF(20, 21), QPointF(25, 51), QPointF(33, 44),
+                       QPointF(42, 56), QPointF(51, 49), QPointF(42, 37), QPointF(52, 34)])
         p.end()
         return pix
     p = painter(pix)
@@ -375,7 +376,7 @@ class Panel(QWidget):
                 p.setClipPath(shadow)
                 for i in (3, 2, 1):
                     box(p, r.adjusted(-i, 1, i, 1.5+i), 25+i,
-                        color('#020819' if DARK else '#1c4283', 19 if DARK else 12))
+                        color('#020819' if DARK else '#1c4283', 14 if DARK else 8))
                 p.setClipping(False)
             if SOLID or QUALITY == 'flat':
                 tint(p, r, 25)
@@ -393,7 +394,7 @@ class Panel(QWidget):
 def rim(p, r, radius, power=1.):
     """Light catching two opposite arcs of glass. Leave the centre clear."""
     def light(a):
-        return color('white', min(255, a*power*(.67 if DARK else 1.)))
+        return color('white', min(255, a*power*(.42 if DARK else 1.)))
     edge = linear(r, [(0, light(239)), (.24, light(69)), (.55, light(24)),
                       (.78, light(52)), (1, light(217))], True)
     box(p, r, radius, Qt.NoBrush, edge, .95)
@@ -414,7 +415,7 @@ def glint(p, r, radius, pos, strength):
         p.restore()
 
 
-def lens(p, widget, r, radius, kind='key', *, lift=1., compression=0.):
+def lens(p, widget, r, radius, kind='key', *, lift=1., compression=0., rest=None):
     """Refract the scene below the control once per shape or texture change."""
     if SOLID or QUALITY == 'flat':
         box(p, r, radius, color('#203149' if DARK else '#ffffff'), color(MUTED, 95))
@@ -427,21 +428,25 @@ def lens(p, widget, r, radius, kind='key', *, lift=1., compression=0.):
         outside.addRect(QRectF(widget.rect()))
         outside.addRoundedRect(r, radius, radius)
         p.setClipPath(outside, Qt.IntersectClip)
-        for grow, level in ((1.4, 14), (.45, 31)):
+        for grow, level in ((1.7, 9), (.65, 19)):
             box(p, r.adjusted(-grow, .3, grow, grow+.9*lift), radius+grow,
                 color(shadow, level*lift*(1.6 if DARK else 1.)))
         p.restore()
     if (texture is not None and not texture.isNull()
             and not getattr(widget.window(), 'resizing', False)):
-        at = r.translated(origin)
+        # Keep the curvature map at rest dimensions while a button flexes.
+        # Re-sample the rays for pressure, then stretch only the optical layer.
+        at = (r if rest is None else rest).translated(origin)
         scale = widget.devicePixelRatioF() if QUALITY == 'fine' else 1.
-        key = texture.cacheKey(), at, scale, radius, kind, DARK, compression
+        curvature = at.height()*.5 if kind == 'action' and rest is not None else radius
+        key = texture.cacheKey(), at, scale, curvature, kind, DARK, compression
         if key != getattr(widget, '_lens_key', None):
-            widget._lens = refract(texture, at, radius, kind, DARK, scale, compression)
+            widget._lens = refract(texture, at, curvature, kind, DARK, scale, compression)
             widget._lens_key = key
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawImage(r, widget._lens)
-    rim(p, r, radius)
+    if kind != 'action':
+        rim(p, r, radius, .93)
 
 
 class _FieldGlass:
@@ -489,7 +494,12 @@ class Button(QAbstractButton):
         self.setMouseTracking(True)
         self.light = None
         self.pressure = 0.
-        self.press_anim = animation(self, self._set_pressure, 78)
+        self.hotkey_state = None
+        self._velocity = self._spark = self._last_tick = 0.
+        self._held = False
+        self._clock = QTimer(self)
+        self._clock.setTimerType(Qt.PreciseTimer)
+        self._clock.timeout.connect(self._advance)
         self.pressed.connect(lambda: self._press(True))
         self.released.connect(lambda: self._press(False))
         self.keyboard_focus = False
@@ -497,6 +507,24 @@ class Button(QAbstractButton):
             self.pos = 0.
             self.slide = animation(self, self._set_pos, 210)
             self.toggled.connect(self._slide)
+
+    def set_hotkey_state(self, enabled):
+        """Show the current state on the surface; announce the action on focus."""
+        if enabled is None:
+            title, action, symbol = '绑定触发键', '绑定触发键', 'key'
+        elif enabled:
+            title, action, symbol = '热键已开启', '关闭热键', 'power'
+        else:
+            title, action, symbol = '热键已关闭', '开启热键', 'power'
+        if self.hotkey_state is enabled and self.text() == title and self.toolTip() == action:
+            return
+        self.hotkey_state = enabled
+        self.symbol = symbol
+        self.setText(title)
+        self.setToolTip(action)
+        self.setAccessibleName(action)
+        self.setAccessibleDescription(title if enabled is not None else '')
+        self.update()
 
     def _set_pos(self, value):
         self.pos = value
@@ -517,6 +545,7 @@ class Button(QAbstractButton):
         super().focusInEvent(e)
 
     def keyPressEvent(self, e):
+        self.light = None
         # A bound Space/arrow must not also activate the last focused button.
         names = {Qt.Key_Space: 'space', Qt.Key_Left: 'left', Qt.Key_Right: 'right',
                  Qt.Key_Up: 'up', Qt.Key_Down: 'down'}
@@ -554,22 +583,78 @@ class Button(QAbstractButton):
     def leaveEvent(self, e):
         self._animate(0.)
 
+    def _settle(self, pressed):
+        self._clock.stop()
+        self._held = pressed
+        self._velocity = self._spark = 0.
+        self._set_pressure(float(pressed))
+
+    def hideEvent(self, event):
+        self.setDown(False)
+        self._settle(False)
+        self.light = None
+        self.anim.stop()
+        self.level = 0.
+        super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.EnabledChange and not self.isEnabled():
+            self.setDown(False)
+            self._settle(False)
+        super().changeEvent(event)
+
     def _press(self, pressed):
-        self.press_anim.stop()
-        if not self.isVisible() or self.autoRepeat():
-            self._set_pressure(float(pressed))
+        # Qt also emits released/pressed for each repeat while the mouse stays down.
+        if self.autoRepeat() and self.isDown() and not pressed:
             return
-        start = self.pressure
-        if self.press_anim.duration():
-            self.press_anim.setCurrentTime(0)
-            self.press_anim.setDuration(78 if pressed else 168)
-        self.press_anim.setStartValue(start)
-        self.press_anim.setEndValue(float(pressed))
-        self.press_anim.start()
+        if not self.isVisible() or not motion_enabled():
+            self._settle(pressed)
+            return
+        if self._held == pressed:
+            return
+        now = perf_counter()
+        if self._clock.isActive():
+            self._advance(now)
+        self._held = pressed
+        if pressed:
+            # Keep even a sub-frame tap visible. A reversal inherits the velocity
+            # of the previous stroke instead of restarting an easing curve.
+            if not self._clock.isActive() and not self.pressure:
+                self._velocity = 15.
+            self._spark = 1.
+        self._last_tick = now
+        if not self._clock.isActive():
+            refresh = max(60., min(144., self.screen().refreshRate()))
+            self._clock.start(round(1000/refresh))
+        self.update()
+
+    def _advance(self, now=None):
+        now = perf_counter() if now is None else now
+        dt = max(0., now-self._last_tick)
+        self._last_tick = now
+        # Exact damped oscillator step. A firm touch, a slightly softer release.
+        goal = float(self._held)
+        omega, decay = (49., 44.) if self._held else (27., 19.)
+        freq = math.sqrt(omega*omega-decay*decay)
+        x, v = self.pressure-goal, self._velocity
+        amplitude = math.exp(-decay*dt)
+        c = amplitude*math.cos(freq*dt)
+        s = amplitude*math.sin(freq*dt)/freq
+        self._velocity = v*c-(decay*v+omega*omega*x)*s
+        self._spark *= math.exp((-10. if self._held else -16.)*dt)
+        self._set_pressure(goal+x*c+(v+decay*x)*s)
+        if (abs(self.pressure-goal) < .002 and abs(self._velocity) < .065
+                and self._spark < .01):
+            self._settle(self._held)
 
     def _set_pressure(self, value):
         self.pressure = value
         self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.light = event.position()
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -577,35 +662,69 @@ class Button(QAbstractButton):
             self.light = event.position()
             self.update()
 
+    def _touch_light(self, p, r, radius, contact, down):
+        # A small pool of light at first contact expands as the lens flexes.
+        # Only the light and glass move. Hit testing and lettering stay fixed.
+        glow = min(1., .65*down+.86*self._spark)
+        if glow < .003:
+            return
+        spread = max(38., min(142., r.width()*.6))
+        light = QRadialGradient(contact, spread*(1.32-.84*self._spark))
+        light.setColorAt(0., color('white', (64 if DARK else 189)*glow))
+        light.setColorAt(.42, color('#d3f2ff' if DARK else '#f8ffff',
+                                    (42 if DARK else 111)*glow))
+        light.setColorAt(1., color('white', 0))
+        box(p, r, radius, QBrush(light))
+        glint(p, r, radius, contact, glow)
+
+    def _primary(self, p, r, radius, down, hover, rest):
+        if self.hotkey_state is True:
+            wash, ink, solid = '#05c477', '#94ffcb' if DARK else '#005b37', '#067347'
+        elif self.hotkey_state is False:
+            wash, ink, solid = '#ff4757', '#ffbcc4' if DARK else '#90122b', '#b42a40'
+        else:
+            wash, ink, solid = '#237dff', '#cce5ff' if DARK else '#00368c', '#1a5cd5'
+        if SOLID or QUALITY == 'flat':
+            box(p, r, radius, blend(solid, '#000000', .16*down))
+            return 'white'
+        lens(p, self, r, radius, 'action', lift=1.-.65*down, compression=down, rest=rest)
+        # At full pressure the tint thins out, then develops in the new colour
+        # on release. The label and its accessible state change immediately.
+        strength = ((94 if DARK else 78)+12*hover)*(1.-.54*down)
+        box(p, r, radius, linear(r, [(0., color(wash, strength*.68)),
+                                     (.6, color(wash, strength)),
+                                     (1., color(wash, strength*.82))], True))
+        rim(p, r, radius, 1.2)
+        return ink
+
     def paintEvent(self, event):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         x, y = r.center().x(), r.center().y()
         h = self.level if self.isEnabled() else 0
         s = self.style
-        down = self.pressure if self.isEnabled() else 0
-        inset = min(2.2, r.width()*.014)*down
-        r.adjust(inset, 1.15*down, -inset, -.45*down)
-        rad = min(r.height()*.5, 24 if s in ('main','stop') else 16)
-        if s in ('main','glass','bind','stop'):
-            r.adjust(.7, .1, -.7, -1.2)
+        pressure = self.pressure if self.isEnabled() else 0.
+        down = min(1., max(0., pressure))
+        glass_button = s in ('main', 'glass', 'bind', 'stop')
+        if glass_button:
+            r.adjust(.9, .5, -.9, -1.5)
             y = r.center().y()
+        rest = QRectF(r)
+        contact = self.light if self.light is not None else r.center()
+        if glass_button and self.anim.duration() and pressure:
+            # Softly widen towards the contact point, with room inside the widget
+            # for a return past rest. No animated geometry or layout invalidation.
+            bias = max(-1., min(1., (contact.x()-x)/x))
+            flex = min(1.2, max(-.12, pressure))
+            r.adjust((-1.25+.5*bias)*flex, -1.12*flex,
+                     (1.25+.5*bias)*flex, 1.42*flex)
+        rad = min(r.height()*.5, 27 if s in ('main', 'stop') else 16)
         ink = self.accent if self.isChecked() or h>.45 else TEXT
         if not self.isEnabled():
             ink = MUTED
             p.setOpacity(.76)
         if s == 'main':
-            if SOLID or QUALITY == 'flat':
-                box(p, r, rad, color('#1a5cd5'))
-                ink = 'white'
-            else:
-                lens(p, self, r, rad, 'action', lift=1.-down, compression=down)
-                ink = '#f4faff' if DARK else '#00368c'
-                wash = '#3287ff' if DARK else '#1574ff'
-                box(p, r, rad, linear(r, [(0., color(wash, 82 if DARK else 36)),
-                                         (1., color(wash, 116 if DARK else 78))], True),
-                    color(wash, 109), .85)
-                rim(p, r, rad, .72)
+            ink = self._primary(p, r, rad, down, h, rest)
         elif s == 'switch':
             # Retain the thumb's leading edge when direction reverses.
             pos = self.pos
@@ -623,7 +742,8 @@ class Button(QAbstractButton):
                 p.fillPath(path, c)
                 lens(p, self, thumb, 9.5, 'thumb', lift=1.-down, compression=down)
                 box(p, thumb, 9.5, color('white', (99 if DARK else 54)*(1.-.75*down)))
-                rim(p, thumb, 9.5, 1.24)
+                if down and self.anim.duration():
+                    self._touch_light(p, thumb, 9.5, thumb.center(), down)
         elif s in ('flat', 'mode', 'square','segment'):
             if s == 'segment':
                 if self.isChecked():
@@ -632,26 +752,27 @@ class Button(QAbstractButton):
                 else:
                     ink = TEXT
             opacity = 24 if self.isChecked() and s != 'segment' else 0
-            box(p, r, rad, color(self.accent, opacity+h*18))
+            box(p, r, rad, color(self.accent, opacity+h*18+down*29))
         else:
             if s == 'stop':
                 ink = RED if self.isEnabled() else MUTED
             if s == 'bind' and not self.symbol:
                 ink = self.accent
-            lens(p, self, r, rad, 'action' if s == 'stop' else 'key', lift=1.-down, compression=down)
-            if s == 'stop' and self.isEnabled():
-                box(p, r, rad, color(RED, 14), color(RED, 74))
-            if h:
-                box(p, r, rad, color(ink, 7*h), color(ink, 50*h))
-        if s in ('main','glass','bind','stop') and h and self.anim.duration() and not SOLID:
-            light = self.light if self.light is not None else QPointF(x, r.top())
-            glint(p, r, rad, light, h*(1.-.35*down))
-            glint(p, r, rad, r.center()*2-light, h*.46)
-        if down:
-            box(p, r, rad, color('#081733', 31*down))
-            p.translate(0, down*.45)
+            lens(p, self, r, rad, 'action' if s == 'stop' else 'key',
+                 lift=1.-.65*down, compression=down, rest=rest)
+            if s == 'stop':
+                box(p, r, rad, color(RED, 22))
+                rim(p, r, rad)
+            if h or down:
+                box(p, r, rad, color(ink, 9*h+17*down))
+        if s != 'switch' and self.anim.duration() and not SOLID:
+            if glass_button and h:
+                glint(p, r, rad, contact, h*.62)
+            self._touch_light(p, r, rad, contact, down)
         if self.hasFocus() and self.keyboard_focus:
             box(p, r, rad, Qt.NoBrush, color(self.accent, 226), 1.8)
+        if glass_button:
+            r.moveCenter(QPointF(x, y))
         p.setFont(font(14, 600) if s == 'segment' and self.isChecked() else self.font())
         fm = p.fontMetrics()
         text = self.text()

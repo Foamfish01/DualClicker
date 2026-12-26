@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtCore import QEvent, QPoint, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -48,7 +48,9 @@ class WorkflowTests(unittest.TestCase):
             self.win.dialog.reject()
         self.win.quit_app()
         self.win.hide()
+        self.win.hud.deleteLater()
         self.win.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
 
     def wait_until(self, ready):
@@ -327,8 +329,11 @@ class WorkflowTests(unittest.TestCase):
         self.engine.input(F6, True)
         self.engine.input(F6, False)
         w.refresh()
-        self.assertEqual(w.toggle.text(), '开启热键')
+        self.assertEqual(w.toggle.text(), '热键已关闭')
+        self.assertEqual(w.toggle.toolTip(), '开启热键')
         w.toggle.click()
+        self.assertEqual(w.toggle.text(), '热键已开启')
+        self.assertEqual(w.toggle.toolTip(), '关闭热键')
         self.assertEqual(w.status.state[0], '待命')
         self.assertEqual(self.sent, [])
         self.engine.input(F6, True)
@@ -339,6 +344,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(w.status.state[0], '待命')
         w.toggle.click()
         self.assertEqual(w.status.state[0], '已关闭')
+
+    def test_stop_and_escape_cancel_both_lanes_but_keep_hotkeys_armed(self):
+        w, e = self.win, self.engine
+        e.bind(0, F6)
+        e.bind(1, F7)
+        w.toggle.click()
+        w.quick.show_at(QPoint(160, 100))
+        for phase, task, stop in (
+                ('倒计时', dict(delay_ms=60_000), w.stop.click),
+                ('休息中', dict(burst=1, rounds=2, rest_ms=60_000), w.quick.stop.click),
+                ('点击中', {}, lambda: e.input(dict(kind='key', key='esc'), True))):
+            with self.subTest(phase=phase):
+                e.configure_tasks([dict(task, trigger_mode='toggle')] * 2)
+                for key in (F6, F7):
+                    e.input(key, True)
+                    e.input(key, False)
+                if phase == '休息中':
+                    self.wait_until(lambda: all(ch.resting for ch in e.channels))
+                w.refresh()
+                self.assertEqual(w.status.state[0], phase)
+                for window in (w, w.quick):
+                    self.assertTrue(window.stop.isVisible())
+                    self.assertTrue(window.stop.isEnabled())
+                stop()
+                w.refresh()
+                self.assertTrue(e.enabled)
+                self.assertEqual(w.status.state[0], '待命')
+                self.assertTrue(all(ch.run is None for ch in e.channels))
+                for window in (w, w.quick):
+                    self.assertEqual(window.toggle.text(), '热键已开启')
+                    self.assertFalse(window.stop.isVisible())
 
     def test_settings_navigation_and_cancellable_delayed_toggle(self):
         w = self.win

@@ -1,16 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
   <title>DualClicker</title>
   <defs>
-    <linearGradient id="ink" x1="7" y1="3" x2="52" y2="64" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#163b6c"/>
-      <stop offset="1" stop-color="#0b1838"/>
+    <linearGradient id="blue" x1="9" y1="1" x2="53" y2="63" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2b72ff"/>
+      <stop offset=".4" stop-color="#1457eb"/>
+      <stop offset="1" stop-color="#00bcd9"/>
     </linearGradient>
-    <linearGradient id="water" x1="26" y1="14" x2="52" y2="48" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#a3f9df"/>
-      <stop offset="1" stop-color="#50c9ec"/>
+    <linearGradient id="echo" x1="12" y1="9" x2="44" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c1fffb"/>
+      <stop offset=".55" stop-color="#80ffec"/>
+      <stop offset="1" stop-color="#43eaff"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="23" y1="22" x2="44" y2="55" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".56" stop-color="#f7fdff"/>
+      <stop offset="1" stop-color="#d6f4ff"/>
     </linearGradient>
   </defs>
-  <path fill="url(#ink)" d="M32 1C53 1 63 1 63 23V41C63 59 58 63 41 63H23C6 63 1 59 1 41V23C1 5 6 1 23 1Z"/>
-  <path fill="url(#water)" d="M16.3 14.7C24.8 6.6 39.2 6.8 47.9 15.3C56.9 24.2 57.3 37.5 49.4 46.7L42.9 39.9C47.3 34 46.4 26.2 41.6 21.7C36.7 17.1 29.4 16.4 23.1 21.1Z"/>
-  <path fill="#f8fcff" d="M11.6 24.6C10 23.8 8.4 25.3 9.1 27L19.7 53.6C20.6 55.7 23.3 55.5 24 53.6L27.8 43.3L38.1 39.4C40 38.7 40.1 36.1 38 35.3Z"/>
+  <path fill="url(#blue)" d="M32 1
+    C45.7 1 52.5 1 57.7 6.3 C63 11.5 63 18.3 63 32
+    C63 45.7 63 52.5 57.7 57.7 C52.5 63 45.7 63 32 63
+    C18.3 63 11.5 63 6.3 57.7 C1 52.5 1 45.7 1 32
+    C1 18.3 1 11.5 6.3 6.3 C11.5 1 18.3 1 32 1Z"/>
+  <g fill="none" stroke-linecap="round">
+    <path stroke="url(#echo)" stroke-width="4.15" d="M15.15 9 A21.25 21.25 0 0 1 45.4 22.7"/>
+    <path stroke="#acfff5" stroke-width="5.1" d="M14.55 35.9 A13 13 0 1 1 36.05 21.4"/>
+  </g>
+  <path fill="url(#ice)" d="M22.1 21.4
+    C20.5 20.7 19.35 21.5 19.62 23.15 L24.18 49.07
+    C24.47 50.83 25.92 51.15 27.08 49.87 L32.85 43.5 L41.55 55
+    C42.36 56.08 43.57 56.25 44.66 55.42 L50.54 50.98
+    Q52.18 49.72 50.83 48 L41.94 36.6 L50.86 34.92
+    C52.58 34.61 52.83 33.03 51.08 32.3Z"/>
 </svg>

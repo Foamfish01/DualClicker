@@ -6,8 +6,9 @@ from unittest.mock import patch
 import numpy as np
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import glass
@@ -96,3 +97,87 @@ class LensTests(unittest.TestCase):
             self.assertFalse(frame.hasAlphaChannel())
             self.assertEqual(frame.cacheKey(), optics.field(dark).cacheKey())
         self.assertNotEqual(optics.field(True), optics.field(False))
+
+    def test_no_sharp_luminance_ridges_in_window_background(self):
+        for dark in (False, True):
+            frame = optics.field(dark)
+            pixels = np.ndarray((frame.height(), frame.width(), 4), dtype=np.uint8,
+                                buffer=frame.constBits())
+            # Lighting varies across the window, never across a single letter.
+            for axis in (0, 1):
+                step = np.diff(pixels[::8, ::8, :3].astype(np.int16), axis=axis)
+                self.assertLessEqual(np.abs(step).max(), 2)
+
+    def new_button(self):
+        button = glass.Button(style='main', height=52)
+        button.resize(340, 52)
+        button.set_hotkey_state(False)
+        button.show()
+        self.app.processEvents()
+        self.addCleanup(self.app.sendPostedEvents, None, QEvent.DeferredDelete)
+        self.addCleanup(button.deleteLater)
+        self.addCleanup(button.hide)
+        return button
+
+    @patch.object(glass, 'motion_enabled', return_value=True)
+    def test_spring_is_independent_of_frame_rate_and_continuous_on_reversal(self, _):
+        b = self.new_button()
+        samples = []
+        for hz in (60, 90, 144):
+            b._settle(False)
+            with patch.object(glass, 'perf_counter', return_value=0.) as clock:
+                b._press(True)
+                for i in range(1, round(.08*hz)):
+                    b._advance(i/hz)
+                clock.return_value = .08
+                b._advance(.08)
+                before = b.pressure, b._velocity
+                self.assertGreater(before[0], .85)
+                b._press(False)
+                self.assertEqual(before, (b.pressure, b._velocity))
+                for i in range(1, round(.16*hz)):
+                    b._advance(.08+i/hz)
+                b._advance(.24)
+                samples.append(b.pressure)
+                self.assertTrue(-.065 < b.pressure < 0.)
+                b._advance(.7)
+                self.assertFalse(b._clock.isActive())
+                self.assertEqual(b.pressure, 0.)
+        self.assertAlmostEqual(max(samples), min(samples), places=10)
+
+    @patch.object(glass, 'motion_enabled', return_value=True)
+    def test_subframe_click_activates_immediately_and_cancels_on_hide(self, _):
+        b = self.new_button()
+        clicks = []
+        b.clicked.connect(lambda: clicks.append(True))
+        with patch.object(glass, 'perf_counter', return_value=1.):
+            b.click()
+            self.assertEqual(clicks, [True])
+            b._advance(1.04)
+            self.assertGreater(b.pressure, .15)
+        QTest.mousePress(b, Qt.LeftButton)
+        self.assertTrue(b.isDown())
+        b.hide()
+        b.show()
+        QTest.mouseRelease(b, Qt.LeftButton)
+        self.assertEqual(clicks, [True])
+        self.assertFalse(b.isDown() or b._clock.isActive() or b.pressure)
+
+    @patch.object(glass, 'motion_enabled', return_value=False)
+    def test_reduced_motion_has_immediate_press_and_no_tail(self, _):
+        b = self.new_button()
+        QTest.keyPress(b, Qt.Key_Space)
+        self.assertEqual(b.pressure, 1.)
+        QTest.keyRelease(b, Qt.Key_Space)
+        self.assertFalse(b._clock.isActive() or b.pressure or b._spark)
+
+    def test_hotkey_tint_remains_distinct_without_motion_or_transparency(self):
+        b = self.new_button()
+        for dark in (True, False):
+            for solid in (True, False):
+                with patch.object(glass, 'DARK', dark), patch.object(glass, 'SOLID', solid):
+                    for enabled in (False, True):
+                        b.set_hotkey_state(enabled)
+                        image = b.grab().toImage()
+                        c = image.pixelColor(image.width()//4, image.height()//2)
+                        self.assertGreater((c.green()-c.red())*(1 if enabled else -1), 20)

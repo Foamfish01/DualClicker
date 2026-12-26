@@ -97,6 +97,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background: none;
         elif isinstance(w, glass.Spin):
             w.setStyleSheet('QDoubleSpinBox {background:transparent; border:0; color:'+ink+
                             ';selection-background-color:#2467ed;}')
+        elif isinstance(w, glass.Button) and not motion:
+            w._settle(w.isDown())
         elif isinstance(w, glass.Range):
             w._cache = None
             if not motion:

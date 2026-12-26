@@ -11,54 +11,22 @@ from PySide6.QtGui import QImage
 
 @lru_cache(maxsize=2)
 def field(dark):
-    """Static, opaque artwork. Each column follows the same continuous fold."""
+    """Opaque diffuse light. Keep all high-frequency reflections on the controls."""
     w, h = 1440, 960
     x = np.linspace(0., 1., w, dtype='f')
     y = np.linspace(0., 1., h, dtype='f')[:, None]
-    # Flow from lower left to upper right. The surfaces open up between crests.
-    ridge = .56-.37*x+.135*np.sin(5.8*x-.21)
-    span = 1.+.34*np.cos(5.2*x+1.9)
-    phase = (y-ridge)/span
-    phase += (.15*np.sin(5*x-1.3))*(phase**2)
-    stops = [
-        # distance, daylight (left/right), night (left/right)
-        (-1.4, 'cee8ff', 'def7ff', '091430', '09192c'),
-        (-.7,  'eff8ff', 'def6ff', '111d38', '132d49'),
-        (-.46, 'e1eeff', 'c3dcff', '192850', '1c3362'),
-        (-.28, 'c2cdff', 'acdcf9', '292f67', '15426a'),
-        (-.216,'dce1ff', 'abeae8', '333b7c', '174d6b'),
-        (-.209,'e6eaff', 'bbf6ef', '455397', '24627e'),
-        (-.197,'b6caff', '9be2e6', '2b397a', '0f465d'),
-        (-.14, 'bdd3ff', '92e2e7', '30377a', '0c5364'),
-        (-.04, 'dce7ff', 'b4f3e8', '263d78', '0e6571'),
-        (-.009,'f2f7ff', 'e4fffc', '425da0', '188694'),
-        (0.,   'fbfdff', 'efffff', '6a8ec5', '50a7ad'),
-        (.006, 'ceeaff', 'a2e6f6', '33528d', '205873'),
-        (.014, '92c0fe', '7bcfe7', '1e3c75', '0d415e'),
-        (.049, '93bdff', '7fcfea', '1b3263', '0e3651'),
-        (.18,  'c5dcff', 'bceff3', '12213f', '09283e'),
-        (.30,  'c7e6ff', 'a7e5f4', '153969', '0d4765'),
-        (.32,  'f0f9ff', 'e0f8ff', '32588c', '2e7184'),
-        (.338, 'cce6ff', 'c8f0ff', '14325b', '0f354c'),
-        (.46,  '93c8fd', 'd1dbff', '163459', '1f2851'),
-        (.575, 'bae3ff', 'e9e7ff', '1a4972', '2c375f'),
-        (.589, 'dcefff', 'f0f2ff', '266589', '484473'),
-        (.64,  'a1ddff', 'e0d6ff', '11405d', '2b2349'),
-        (.82,  'c5f3ff', 'fff0e5', '104459', '34274f'),
-        (1.6,  'e3faff', 'fff8f3', '0e2938', '241c37')]
-    grid = np.linspace(-1.4, 1.6, 3072)
-    idx = np.clip((phase+1.4)*1023.66, 0, 3071).astype(np.uint16)
-    t = (.5-.5*np.cos(x*np.pi))
+    # A broad cool skylight on each side. No ridges crossing the text.
+    left = np.exp(-((x+.08)/.65)**2-((y-.57)/.72)**2)
+    right = np.exp(-((x-1.06)/.59)**2-((y-.20)/.71)**2)
+    if dark:
+        base, blue, aqua = (17, 21, 31), (12, 20, 39), (6, 26, 28)
+    else:
+        base, blue, aqua = (246, 247, 252), (-39, -22, 1), (-40, -6, -7)
     img = QImage(w, h, QImage.Format_RGB32)
     pixels = np.ndarray((h, w, 4), np.uint8, buffer=img.bits())
     pixels[:, :, 3] = 255
-    for channel in range(3):
-        offset = 4-channel*2
-        def ramp(side):
-            col = [int(row[side][offset:offset+2], 16) for row in stops]
-            return np.interp(grid, [row[0] for row in stops], col).astype('f')
-        left, right = (ramp(3), ramp(4)) if dark else (ramp(1), ramp(2))
-        pixels[:, :, channel] = left[idx]+(right-left)[idx]*t+.5
+    for i in range(3):
+        pixels[:, :, 2-i] = base[i]+left*blue[i]+right*aqua[i]+.5
     return img
 
 
@@ -108,14 +76,14 @@ def _profile(w, h, radius, scale, kind, dark):
     bounce = np.maximum(-alignment, 0.)**4
     edge = np.maximum(d/scale, 0.)
     fresnel = .04+.96*(1.-ci)**5
-    shine = ((.14+.85*sun+.56*bounce)*np.exp(-edge*1.7)
+    shine = ((.10+.77*sun+.46*bounce)*np.exp(-edge*2.25)
              + (.09+.23*sun+.17*bounce)*fresnel
-             + (.055*sun+.13*bounce)*np.exp(-((edge-2.1)/1.2)**2))
+             + (.026*sun+.058*bounce)*np.exp(-((edge-1.8)/1.1)**2))
     shine *= np.minimum(1., si*5.)
     np.minimum(shine, .93, out=shine)
     if dark:
-        shine *= .58
-    shade = (.035+.085*(1.-sun))*si**2
+        shine *= .39
+    shade = (.022+.074*(1.-sun))*si**2
     if kind == 'panel':
         shade *= .76
     gain = (1.-shade)*(1.-shine)
