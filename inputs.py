@@ -4,6 +4,26 @@ from ctypes import wintypes
 import os
 from pynput import keyboard, mouse
 
+_user = ctypes.windll.user32
+_user.WindowFromPoint.argtypes = (wintypes.POINT,)
+_user.WindowFromPoint.restype = wintypes.HWND
+_user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+_user.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+
+def over_app(point):
+    pid = wintypes.DWORD()
+    hwnd = _user.WindowFromPoint(point)
+    if hwnd:
+        _user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value == os.getpid()
+
+
+def output_allowed():
+    """Check the actual pointer target, including runs started with a key."""
+    pt = wintypes.POINT()
+    return bool(_user.GetCursorPos(ctypes.byref(pt))) and not over_app(pt)
+
 
 LABELS = {'left': '←', 'right': '→', 'up': '↑', 'down': '↓', 'page_up': 'PageUp',
           'page_down': 'PageDown', 'space': 'Space', 'enter': 'Enter', 'tab': 'Tab',
@@ -30,11 +50,7 @@ class Hooks:
         over = False
         if pressed and button.name in ('left', 'middle', 'right'):
             # Don't trigger a channel while clicking the app's own controls.
-            user = ctypes.windll.user32
-            hwnd = user.WindowFromPoint(wintypes.POINT(x, y))
-            pid = wintypes.DWORD()
-            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            over = pid.value == os.getpid()
+            over = over_app(wintypes.POINT(x, y))
             if over and self.engine.capture is not None:
                 return
         self.engine.input(dict(kind='mouse', button=button.name, label=MOUSE[button.name]),

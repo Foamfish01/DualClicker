@@ -5,37 +5,59 @@ import subprocess
 import sys
 
 from PIL import Image
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 from glass import logo
 
 
-def main():
+def main(preview=False):
     root = Path(__file__).resolve().parent
     build = root / 'build'
-    build.mkdir(exist_ok=True)
+    dist = root / 'dist'
+    if preview:
+        dist = dist / 'preview'
+        build = build / 'preview'
+    build.mkdir(parents=True, exist_ok=True)
     app = QApplication(['build', '-platform', 'offscreen'])
+    assets = ('dualclicker.svg', 'down.svg', 'up.svg', 'check.svg')
+    for name in assets:
+        if not QSvgRenderer(str(root/'assets'/name)).isValid():
+            raise RuntimeError('无效或缺少图标资源 '+name)
     if not logo(256).save(str(build/'icon.png')):
         raise RuntimeError('无法生成图标')
     Image.open(build/'icon.png').save(build/'icon.ico', sizes=[
         (s, s) for s in [16, 24, 32, 48, 64, 128, 256]])
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--onefile', '--windowed',
-                    '--noconfirm', '--noupx', '--name', '连点器', '--icon', str(build/'icon.ico'),
+                    '--noconfirm', '--noupx', '--name', 'DualClicker',
+                    *(arg for name in assets for arg in ('--add-data', str(root/'assets'/name)+';assets')),
+                    '--icon', str(build/'icon.ico'),
                     '--specpath', str(build), '--workpath', str(build/'pyinstaller'),
-                    '--distpath', str(root/'dist'), '--hidden-import', 'pynput.mouse._win32',
+                    '--distpath', str(dist), '--hidden-import', 'pynput.mouse._win32',
                     '--hidden-import', 'pynput.keyboard._win32', '--exclude-module', 'tkinter',
                     '--exclude-module', 'PySide6.QtTest', '--exclude-module', 'PIL',
                     str(root/'auto_clicker.py')], check=True, cwd=root)
-    exe = root/'dist'/'连点器.exe'
-    with ZipFile(root/'dist'/'双通道连点器_by_Foamfish01.zip', 'w', ZIP_DEFLATED) as package:
+    exe = dist/'DualClicker.exe'
+    with ZipFile(dist/'DualClicker-portable.zip', 'w', ZIP_DEFLATED) as package:
         package.write(exe, exe.name)
-        for name in ('README.md', 'CHANGELOG.md', 'docs/guide.md',
+        for name in ('README.md', 'CHANGELOG.md', 'docs/guide.md', 'docs/roadmap.md',
+                     'docs/roadmap.html', 'docs/images/dark.png', 'docs/images/tasks.png',
+                     'docs/images/tray-dark.png', 'docs/images/settings-dark.png',
+                     'docs/images/v1.1.0/dualclicker.png', 'docs/images/v1.1.0/hud.png',
+                     'docs/images/v1.1.0/hud-edit.png', *('assets/'+name for name in assets),
                      'docs/images/dualclicker.png', 'docs/images/hud.png', 'docs/images/hud-edit.png',
+                     'docs/images/preview.png',
                      'requirements.txt', 'build_release.py', 'auto_clicker.py',
                      'glass.py', 'panels.py', 'settings.py', 'click_engine.py', 'inputs.py',
-                     'tests/test_engine.py', 'tests/test_ui.py'):
+                     'speed_range.py', 'hud.py', 'preview.py', 'instance.py',
+                     'appearance.py', 'profiles.py', 'targets.py', 'tray_panel.py',
+                     'options.py', 'diagnostics.py', 'timing.py', 'sheets.py', 'hud_options.py',
+                     'tests/test_timing.py', 'tests/test_profiles.py', 'tests/test_workflows.py',
+                     'tests/test_diagnostics.py', 'tests/test_hud.py', 'tests/test_targets.py',
+                     'tests/test_engine.py', 'tests/test_ui.py', 'tests/test_preview.py',
+                     'tests/test_range.py', 'tests/test_instance.py'):
             package.write(root/name, name)
     print(f'Built {exe} ({exe.stat().st_size:,} bytes)')
 
 
 if __name__ == '__main__':
-    main()
+    main(preview='--preview' in sys.argv)

@@ -12,6 +12,9 @@ dist/
 # 本机个人配置（含窗口与 HUD 状态）
 configs.json
 last_session.json
+configs.v2*.json
+last_session.v2*.json
+preferences*.json
 
 # 工具目录
 .workbuddy/

@@ -9,7 +9,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QFontDatabase
 from auto_clicker import ClickerApp, application, font
-from settings import read_json
+from settings import load_session
 
 
 class WindowTests(unittest.TestCase):
@@ -100,7 +100,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(w.configs), 0)
         w.dialog.reject()
         w.save_session()
-        data = read_json(self.home/'last_session.json', {})
+        data = load_session(self.home)
         self.assertEqual(data['window']['units'], 'dip')
         self.assertEqual(data['channels'][1]['click_button'], 'right')
 
@@ -116,3 +116,80 @@ class WindowTests(unittest.TestCase):
         panel.set_rates(22, 22)
         QTest.mouseClick(slider, Qt.LeftButton, pos=QPoint(slider.width()-1, 12))
         self.assertEqual(panel.ch.rates, (22, 100))
+
+    def test_switch_fixed_and_restore_range_after_reversal(self):
+        panel = self.win.panels[0]
+        panel.set_rates(8.25, 12.75)
+        panel.set_mode('fixed')
+        self.assertEqual(panel.ch.rates, (10.5, 10.5))
+        self.assertEqual(panel.mode.text(), '固定速度')
+        panel.set_mode('uniform')
+        self.assertEqual(panel.ch.rates, (8.25, 12.75))
+        self.assertEqual(panel.ch.mode, 'uniform')
+        for i in (1, 2, 0, 2, 1):
+            panel.segments.group.button(i).click()
+            self.app.processEvents()
+        self.assertEqual(panel.ch.button, 'right')
+        QTest.qWait(320)
+        self.assertEqual(panel.segments._edges, (1., 1.))
+        self.assertTrue(panel.segments.group.button(1).isChecked())
+
+    def test_preview_suspends_both_channels_until_a_fresh_press(self):
+        w = self.win
+        t = dict(kind='key', key='f6', label='F6')
+        w.engine.bind(0, t)
+        calls = []
+        w.engine.click = calls.append
+        w.toggle.click()
+        w.preview.click()
+        dlg = w.dialog
+        self.assertTrue(w.engine.blocked)
+        self.assertTrue(dlg.timeline.running)
+        self.assertEqual(w.status.state[0], '已暂停')
+        w.engine.input(t, True)
+        dlg.action.click()
+        self.assertFalse(dlg.timeline.running)
+        dlg.action.click()
+        self.assertTrue(dlg.timeline.running)
+        w.engine.events.put(('stop', ''))
+        w.refresh()
+        self.assertIs(w.dialog, dlg)
+        QTest.keyClick(dlg, Qt.Key_Escape)
+        self.assertFalse(w.engine.blocked)
+        self.assertFalse(dlg.timeline.running)
+        w.engine.input(t, True)
+        self.assertIsNone(w.engine.channels[0].run)
+        self.assertEqual(calls, [])
+        w.engine.input(t, False)
+        w.engine.input(t, True)
+        self.assertIsNotNone(w.engine.channels[0].run)
+
+    def test_editing_hud_and_dialog_cannot_unblock_each_other(self):
+        w = self.win
+        self.assertFalse(w.tip.text())
+        w.toggle_edit()
+        w.open_profiles()
+        w.dialog.reject()
+        self.assertTrue(w.engine.blocked)
+        w.recover_hud()
+        self.assertFalse(w.hud.editing)
+        self.assertFalse(w.engine.blocked)
+        self.assertTrue(w.hud.windowFlags() & Qt.WindowTransparentForInput)
+        self.assertTrue(w.screen().availableGeometry().contains(w.hud.geometry().center()))
+
+    def test_compact_numbers_and_keyboard_pause(self):
+        w = self.win
+        w.resize(w.minimumSize())
+        w.toggle_enabled()
+        for panel in w.panels:
+            panel.set_rates(98.99, 99.99)
+            self.app.processEvents()
+            for edit in (panel.low.spin, panel.high.spin):
+                needed = edit.fontMetrics().horizontalAdvance('99.99') + 6
+                self.assertGreaterEqual(edit.width(), needed)
+            panel.slider.setFocus(Qt.TabFocusReason)
+            w.refresh()
+            self.assertTrue(w.engine.blocked)
+            self.assertEqual(w.status.state[0], '已暂停')
+            QTest.keyClick(panel.slider, Qt.Key_Escape)
+            self.assertFalse(w.engine.blocked)

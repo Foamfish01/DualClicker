@@ -2,38 +2,27 @@
 """DualClicker · 双通道连点器 by Foamfish01"""
 import os
 import sys
+from time import monotonic
+
+import appearance
+import glass
+import targets
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDoubleSpinBox, QLineEdit,
-                               QListWidget, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtGui import QIcon, QPixmap, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit,
+                               QComboBox, QMenu, QScrollArea, QSizePolicy, QTabBar,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 from click_engine import Engine
-from glass import (BLUE, CENTER, INK, MUTED, RED, TEAL, TEXT, Button, Panel, backdrop,
-                   box, color, font, label, logo, painter, row, tint, tool)
+from glass import (BLUE, CENTER, INK, MUTED, RED, TEAL, TEXT, Button, Range, backdrop,
+                   font, label, logo, painter, row, tool)
 from panels import Badge, ChannelPanel, Hud
-from settings import atomic_save, config_dir, engine_data, load_engine, read_json
-
-
-STYLE = """
-QToolTip, QMenu {
-    background: #f6faff; color: #253b59; border: 1px solid #c7dbee;
-    padding: 5px; border-radius: 8px; font-size: 13px;
-}
-QMenu::item { padding: 8px 22px; border-radius: 6px; }
-QMenu::item:selected { background: #dfecff; color: #144fa9; }
-QListWidget, QLineEdit#config {
-    background: rgba(255,255,255,181); border: 1px solid #c1d6ec; border-radius: 12px;
-    color: #152946; padding: 6px; outline: none; selection-background-color: #2467ed;
-}
-QListWidget:focus, QLineEdit#config:focus {border: 1px solid #236af0;}
-QListWidget::item {padding: 9px 10px; border-radius: 8px;}
-QListWidget::item:selected {background: #d3e5ff; color: #104cbd;}
-QListWidget::item:hover:!selected {background: #eaf3ff;}
-QListWidget QScrollBar:vertical {width: 8px; background: transparent;}
-QListWidget QScrollBar::handle:vertical {background: #9eb6d3; border-radius: 4px; min-height: 20px;}
-QListWidget QScrollBar::add-line:vertical, QListWidget QScrollBar::sub-line:vertical {height: 0;}
-QListWidget QScrollBar::add-page:vertical, QListWidget QScrollBar::sub-page:vertical {background: none;}
-"""
+from preview import Preview
+from profiles import Profiles
+from sheets import Sheet
+from tray_panel import TrayPanel
+from settings import (atomic_save, config_dir, engine_data, load_engine, load_profiles,
+                      load_session, read_json, save_session)
 
 
 def geometry_data(w):
@@ -74,192 +63,138 @@ def restore(w, data):
         pass
 
 
-class Sheet(QDialog):
-    def __init__(self, owner, title):
-        super().__init__(owner, Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setWindowTitle(title)
-        self.setModal(True)
-        self.setFixedWidth(424)
-        self.stack = QVBoxLayout(self)
-        self.stack.setContentsMargins(27, 24, 27, 26)
-        self.stack.setSpacing(13)
-        top = row()
-        top.addWidget(label(title, 19, 700, INK))
-        top.addStretch()
-        top.addWidget(tool('close', '关闭', self.reject, accent=RED))
-        self.stack.addLayout(top)
-
-    def paintEvent(self, event):
-        p = painter(self)
-        r = QRectF(self.rect()).adjusted(2, 2, -2, -3)
-        backdrop(p, r)
-        tint(p, r, 26, 1.12)
-        box(p, r, 26, Qt.NoBrush, color('#4b74ac', 103))
-        p.end()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.move(self.parentWidget().geometry().center()-self.rect().center())
-
-
-class Profiles(Sheet):
+class PreviewSheet(Sheet):
     def __init__(self, owner):
-        super().__init__(owner, '配置方案')
-        self.owner = owner
-        self.confirm = None
-        self.items = QListWidget()
-        self.items.setFixedHeight(182)
-        self.items.setAccessibleName('已保存的配置')
-        self.stack.addWidget(self.items)
-        self.name = QLineEdit()
-        self.name.setObjectName('config')
-        self.name.setAccessibleName('配置名称')
-        self.name.setMaxLength(80)
-        self.name.setPlaceholderText('输入新名称，另存为配置')
-        self.name.setFixedHeight(42)
-        self.stack.addWidget(self.name)
-        self.help = label('', 13, 400, MUTED)
-        self.help.setWordWrap(True)
-        self.stack.addWidget(self.help)
-        actions = row()
-        self.delete = Button('删除', 'trash', accent=RED)
-        self.load = Button('载入', 'folder')
-        self.save = Button('保存当前', 'save', 'main', 43)
-        for b, fn, weight in [(self.delete, self.remove, 9), (self.load, self.apply, 9),
-                              (self.save, self.store, 13)]:
-            b.clicked.connect(fn)
-            actions.addWidget(b, weight)
-        self.stack.addLayout(actions)
-        self.items.currentRowChanged.connect(self.selection)
-        self.items.itemDoubleClicked.connect(self.apply)
-        self.name.textEdited.connect(self.reset_prompt)
-        self.name.returnPressed.connect(self.store)
-        self.populate()
-        self.name.setFocus()
+        super().__init__(owner, '节奏预演')
+        engine = owner.engine
+        self.timeline = Preview(engine.channels, engine.link_mode, engine.shared_limit)
+        self.stack.addWidget(self.timeline)
+        bar = row(8)
+        self.comparison = QComboBox()
+        self.comparison.setAccessibleName('对照节奏')
+        for key, name in [('current', '当前节奏'), ('fixed', '固定对照'), ('smooth', '平滑对照')]:
+            self.comparison.addItem(name, key)
+        self.comparison.currentIndexChanged.connect(lambda: self.start(False))
+        bar.addWidget(self.comparison, 1)
+        replay = Button('重播', height=40)
+        replay.clicked.connect(lambda: self.start(False))
+        bar.addWidget(replay, 1)
+        self.action = Button('停止预演', 'stop', 'main', 42)
+        self.action.clicked.connect(self.play_pause)
+        self.timeline.finished.connect(self.completed)
+        bar.addWidget(self.action, 2)
+        self.stack.addLayout(bar)
+        self.finished.connect(self.timeline.stop)
 
-    def reset_prompt(self):
-        self.confirm = None
-        self.help.setStyleSheet('color:'+MUTED)
-        self.help.setText('双击载入。使用已保存的名称可覆盖原配置。' if self.items.count()
-                          else '还没有配置。保存当前设置后就能随时载入。')
+    def start(self, resample=True):
+        self.timeline.stop()
+        self.action.symbol = 'stop'
+        self.action.setText('停止预演')
+        self.timeline.start(resample, self.comparison.currentData())
 
-    def populate(self):
-        self.items.clear()
-        self.items.addItems([c['name'] for c in self.owner.configs])
-        self.delete.setEnabled(bool(self.items.count()))
-        self.load.setEnabled(bool(self.items.count()))
-        if self.items.count():
-            self.items.setCurrentRow(0)
-        self.reset_prompt()
-
-    def selection(self, i):
-        self.name.clear()
-        self.reset_prompt()
-
-    def verify(self, action, index):
-        if self.confirm == (action, index):
-            return True
-        self.confirm = (action, index)
-        self.help.setStyleSheet('color:'+RED)
-        self.help.setText(f'再次点击确认{action}「{self.owner.configs[index]["name"]}」')
-        return False
-
-    def commit(self, configs):
-        try:
-            atomic_save(self.owner.home/'configs.json', configs)
-        except (OSError, ValueError) as exc:
-            self.help.setText('保存失败 · '+str(exc))
-            return False
-        self.owner.configs = configs
-        return True
-
-    def apply(self):
-        idx = self.items.currentRow()
-        if idx < 0:
-            return
-        cfg = self.owner.configs[idx]
-        try:
-            self.owner.apply_config(cfg)
-        except ValueError as exc:
-            self.help.setText(str(exc))
-            return
-        self.owner.notify('已载入「'+cfg['name']+'」')
-        self.accept()
-
-    def remove(self):
-        idx = self.items.currentRow()
-        if idx < 0 or not self.verify('删除', idx):
-            return
-        configs = self.owner.configs.copy()
-        configs.pop(idx)
-        if self.commit(configs):
-            self.populate()
-            self.help.setText('已删除配置')
-
-    def store(self):
-        configs = self.owner.configs.copy()
-        names = [c['name'] for c in configs]
-        name = self.name.text().strip()
-        if not name:
-            name = next(f'配置{i}' for i in range(1, len(names)+2) if f'配置{i}' not in names)
-        data = dict(self.owner.current_config(), name=name)
-        if name in names:
-            i = names.index(name)
-            if not self.verify('覆盖', i):
-                return
-            configs[i] = data
+    def play_pause(self):
+        if self.timeline.running:
+            self.timeline.stop()
         else:
-            configs.append(data)
-        if self.commit(configs):
-            self.owner.notify('已保存「'+name+'」')
-            self.accept()
+            self.start()
+
+    def completed(self):
+        self.action.symbol = 'play'
+        self.action.setText('重新采样')
 
 
 class ClickerApp(QWidget):
     def __init__(self, home=None, test=False):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setWindowTitle('双通道连点器 by Foamfish01')
+        self.setWindowTitle('DualClicker')
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
-        self.setWindowIcon(QIcon(logo(128)))
+        icon = QIcon()
+        for size in (16, 24, 32, 48, 64, 128, 256):
+            icon.addPixmap(logo(size))
+        self.setWindowIcon(icon)
         self.test, self.home = test, home if home is not None else config_dir()
         self.hooks = self.tray = self.dialog = None
         self.is_quitting = False
         self.bg = None
         self.can_save = True
         self.bg_key = None
-        self.configs = []
+        self.options = {}
+        self.options_error = ''
+        try:
+            self.options = read_json(self.home/'preferences.v2.json', {})
+            if (self.options.get('schemaVersion', 2) != 2
+                    or self.options.get('theme', 'system') not in tuple(appearance.THEMES)
+                    or self.options.get('quality', 'auto') not in tuple(appearance.QUALITY)
+                    or not all(isinstance(self.options.get(k, ''), str)
+                               for k in ('target', 'suggest', 'profile'))
+                    or (self.options.get('restrict') and not self.options.get('target'))):
+                raise ValueError('本机偏好无法读取，已禁止输出')
+        except ValueError as exc:
+            self.options = {}
+            self.options_error = str(exc)
+        appearance.apply(self.options)
+        self.mini = self.menu_open = False
+        self.normal_bounds = None
+        self.profiles_error = self.current_profile = ''
+        self.save_result = '本次尚未保存'
+        self.recent_target = 0.
+        self._snapshot = None
+        self._history = []
+        self._redo = []
+        self._baseline = None
+        self._loading = False
+        self.monitor = None
+        self.reload_profiles()
         if test:
             self.engine = Engine(lambda button: None)
         else:
             from pynput import mouse
             self.controller = mouse.Controller()
-            self.engine = Engine(lambda name: self.controller.click(getattr(mouse.Button, name)))
+            self.engine = Engine(lambda name: self.controller.click(getattr(mouse.Button, name)),
+                                 output_allowed=self.can_output)
+        self.update_policy()
         self.hud = Hud(self.engine)
         self.hud.locked.connect(self.toggle_edit)
         self._build()
-        self.setMinimumSize(680, max(540, self.layout().minimumSize().height()))
-        self.resize(808, 616)
         area = QApplication.primaryScreen().availableGeometry()
+        self.full_minimum = (min(area.width(), 676), min(area.height(), 476))
+        self.setMinimumSize(*self.full_minimum)
+        self.resize(788, 510)
         self.resize(min(area.width(), self.width()), min(area.height(), self.height()))
         self.move(area.center()-self.rect().center())
         self.message_timer = QTimer(self, singleShot=True)
-        self.message_timer.timeout.connect(self.hint)
+        self.message_timer.timeout.connect(self.clear_notice)
         try:
-            data = read_json(self.home/'last_session.json', {})
+            data = load_session(self.home)
             if data:
                 self.apply_config(data)
                 restore(self, data.get('window'))
                 if data.get('pinned') is False:
                     self.pin.setChecked(False)
                     self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             self.can_save = False
             self.notify(str(exc), True)
+        self.hud.apply_preferences(self.options.get('hud'))
+        self._baseline = engine_data(self.engine)
+        if self.options_error:
+            self.notify(self.options_error, True)
+        profile = next((p for p in self.configs if p['name'] == self.options.get('profile')), None)
+        if profile:
+            self.current_profile = profile['name']
+            self._snapshot = {k: profile[k] for k in self._baseline}
+        self.quick = TrayPanel(self)
+        self.history_timer = QTimer(self, singleShot=True)
+        self.history_timer.timeout.connect(self.checkpoint)
+        for keys, action in [('Ctrl+Z', self.undo), ('Ctrl+Shift+Z', self.redo),
+                             ('Ctrl+Y', self.redo), ('Ctrl+,', self.open_settings),
+                             ('Ctrl+M', self.toggle_mini)]:
+            QShortcut(QKeySequence(keys), self, activated=action)
         self.refresh()
         QApplication.instance().focusChanged.connect(self.focus_changed)
+        QApplication.styleHints().colorSchemeChanged.connect(self.system_changed)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(40)
@@ -267,128 +202,392 @@ class ClickerApp(QWidget):
             from inputs import Hooks
             self.hooks = Hooks(self.engine)
             self.setup_tray()
+            self.install_monitor()
+            self.watcher = QTimer(self)
+            self.watcher.timeout.connect(self.check_target)
+            self.watcher.start(200)
 
     def _build(self):
         self.stack = QVBoxLayout(self)
-        self.stack.setContentsMargins(21, 14, 21, 12)
+        self.stack.setContentsMargins(19, 13, 19, 19)
         self.stack.setSpacing(0)
-        head = row(7)
+        head = row(6)
         head.setContentsMargins(6, 0, 0, 0)
         mark = label('')
-        mark.setFixedSize(40, 40)
-        pix = logo(120)
+        mark.setFixedSize(35, 35)
+        pix = logo(102)
         pix.setDevicePixelRatio(3)
         mark.setPixmap(pix)
         head.addWidget(mark)
         head.addSpacing(3)
-        head.addWidget(label('双通道连点器', 21, 700, INK))
-        head.addWidget(label('by Foamfish01', 13, 600, MUTED, True))
-        head.addStretch()
+        self.wordmark = label('DualClicker', 20, 600, INK, True)
+        head.addWidget(self.wordmark)
+        # Reserve only the flexible title-bar space for exceptional feedback.
+        self.tip = label('', 14, 500, TEXT)
+        self.tip.setAlignment(CENTER)
+        self.tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        head.addWidget(self.tip, 1)
         self.status = Badge()
         head.addWidget(self.status)
-        head.addSpacing(6)
         self.pin = tool('pin', '窗口置顶', self.toggle_pin)
         self.pin.setCheckable(True)
         self.pin.setChecked(True)
+        self.settings_button = tool('settings', '设置  Ctrl+,', self.open_settings)
+        self.expand_button = tool('expand', '展开主窗口', self.expand)
+        self.expand_button.hide()
+        head.addWidget(self.expand_button)
+        head.addWidget(self.settings_button)
         head.addWidget(self.pin)
         head.addWidget(tool('minus', '最小化', self.showMinimized))
         head.addWidget(tool('close', '隐藏到托盘', self.close, accent=RED))
         self.stack.addLayout(head)
-        self.stack.addSpacing(13)
-        cards = row(10)
+        self.body = QScrollArea()
+        self.body.setWidgetResizable(True)
+        self.body.setFocusPolicy(Qt.NoFocus)
+        self.body.setFrameShape(QScrollArea.NoFrame)
+        self.body.viewport().setAutoFillBackground(False)
+        self.stack.addWidget(self.body, 1)
+        content = QWidget()
+        self.body.setWidget(content)
+        content.setAutoFillBackground(False)
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 13, 0, 12)
+        body.setSpacing(0)
+        self.lane_tabs = QTabBar()
+        self.lane_tabs.setDrawBase(False)
+        self.lane_tabs.setExpanding(True)
+        self.lane_tabs.setAccessibleName('编辑通道')
+        self.lane_tabs.addTab('通道一')
+        self.lane_tabs.addTab('通道二')
+        self.lane_tabs.hide()
+        self.lane_tabs.currentChanged.connect(self.reflow)
+        body.addWidget(self.lane_tabs)
+        cards = row(8)
         self.panels = [ChannelPanel(self.engine, i) for i in (0, 1)]
         for panel in self.panels:
             panel.capture.connect(self.capture)
-            panel.notice.connect(self.notify)
+            panel.command.connect(self.channel_action)
+            panel.editing_menu.connect(self.set_menu)
+            panel.changed.connect(self.schedule_history)
+            panel.notice.connect(lambda text: self.notify(text, True))
             cards.addWidget(panel, 1)
-        self.stack.addLayout(cards, 1)
-        self.stack.addSpacing(6)
-        bar = Panel()
-        bar.setFixedHeight(70)
-        controls = row(6)
-        bar.setLayout(controls)
-        controls.setContentsMargins(14, 3, 14, 7)
-        self.profiles = Button('配置方案', 'folder', 'flat', 40, tip='载入、保存或删除配置')
+        body.addLayout(cards, 1)
+        body.addSpacing(3)
+        self.controls = controls = row(5)
+        controls.setContentsMargins(5, 0, 5, 0)
+        self.profiles = Button('方案', 'folder', 'flat', 39, tip='配置方案')
+        self.profiles.setFixedWidth(83)
         self.profiles.clicked.connect(self.open_profiles)
-        controls.addWidget(self.profiles, 5)
-        self.master = Button(style='bind', height=40, tip='按一次切换启用或停用')
-        self.master.setMinimumWidth(126)
-        self.switch = Button(style='switch', height=38, tip='显示或隐藏 HUD')
-        self.switch.setFixedWidth(50)
+        self.preview = Button('预演', 'play', 'flat', 39, tip='预演两路节奏，不发送点击')
+        self.preview.setFixedWidth(83)
+        self.preview.clicked.connect(self.open_preview)
+        controls.addWidget(self.profiles)
+        controls.addWidget(self.preview)
+        controls.addStretch(1)
+        controls.addWidget(label('总开关', 14, 500))
+        self.master = Button(style='bind', height=39, tip='总开关键')
+        self.master.setMinimumWidth(108)
+        self.master.setMaximumWidth(166)
+        self.master.clicked.connect(lambda: self.capture(2))
+        controls.addWidget(self.master, 2)
+        controls.addStretch(1)
+        self.hud_controls = hud_controls = row(5)
+        hud_controls.addWidget(label('悬浮窗', 14, 500))
+        self.switch = Button(style='switch', height=39, tip='显示悬浮窗')
+        self.switch.setFixedWidth(49)
         self.switch.setCheckable(True)
         self.switch.clicked.connect(self.toggle_hud)
-        self.hud_edit = Button('编辑', 'move', 'flat', 38, tip='移动或缩放 HUD')
-        self.hud_edit.setFixedWidth(74)
+        hud_controls.addWidget(self.switch)
+        self.hud_edit = Button('编辑', 'move', 'flat', 39, tip='调整悬浮窗位置和大小')
+        self.hud_edit.setFixedWidth(72)
         self.hud_edit.clicked.connect(self.toggle_edit)
-        for section in ['master', 'hud']:
-            controls.addStretch(1)
-            line = QWidget()
-            line.setFixedSize(1, 25)
-            line.setStyleSheet('background:rgba(49,85,139,44)')
-            controls.addWidget(line)
-            controls.addStretch(1)
-            if section == 'master':
-                controls.addWidget(label('总开关', 14, 500))
-                controls.addSpacing(3)
-                self.master.clicked.connect(lambda: self.capture(2))
-                controls.addWidget(self.master, 6)
-            else:
-                controls.addWidget(label('HUD', 15, 600, TEXT, True))
-                controls.addWidget(self.switch)
-                controls.addWidget(self.hud_edit)
-        self.stack.addWidget(bar)
-        self.stack.addSpacing(9)
-        actions = row(14)
+        hud_controls.addWidget(self.hud_edit)
+        controls.addLayout(hud_controls)
+        body.addLayout(controls)
+        self.second_row = row(5)
+        self.second_row.addStretch()
+        body.addLayout(self.second_row)
+        self.narrow = False
+        self.mini_summary = label('', 14, 500, TEXT)
+        self.mini_summary.setAlignment(CENTER)
+        self.mini_summary.hide()
+        self.stack.addWidget(self.mini_summary)
+        actions = row(12)
         actions.setContentsMargins(3, 0, 3, 0)
-        self.toggle = Button('启用双通道', 'power', 'main', 54)
+        self.toggle = Button('启用双通道', 'power', 'main', 52)
         self.toggle.clicked.connect(self.toggle_enabled)
-        self.stop = Button('全部停止', 'stop', 'stop', 54)
+        self.stop = Button('全部停止', 'stop', 'stop', 52, tip='全部停止  Esc')
         self.stop.clicked.connect(self.stop_all)
         actions.addWidget(self.toggle, 3)
         actions.addWidget(self.stop, 2)
         self.stack.addLayout(actions)
-        self.stack.addSpacing(6)
-        self.tip = label('', 13, 400, MUTED)
-        self.tip.setAlignment(CENTER)
-        self.tip.setFixedHeight(22)
-        self.tip.setMinimumWidth(0)
-        self.stack.addWidget(self.tip)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self.more_menu)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'narrow'):
+            self.reflow()
+
+    def reflow(self, *_):
+        if self.mini:
+            return
+        compact = self.width() < 676
+        if compact != self.narrow:
+            self.narrow = compact
+            old, new = ((self.controls, self.second_row) if compact
+                        else (self.second_row, self.controls))
+            old.removeItem(self.hud_controls)
+            new.addLayout(self.hud_controls)
+            self.lane_tabs.setVisible(compact)
+        self.wordmark.setVisible(self.width() >= 462)
+        for i, panel in enumerate(self.panels):
+            panel.setVisible(not compact or self.lane_tabs.currentIndex() == i)
+
+    def install_monitor(self):
+        if self.monitor:
+            self.monitor.close()
+        change = self.foreground_changed if self.target or self.options.get('suggest') else None
+        self.monitor = targets.SafetyMonitor(self.safety_stop, change)
+        self.register_monitor()
+
+    def register_monitor(self):
+        if self.monitor and not self.monitor.register(int(self.winId())):
+            self.notify('部分系统通知不可用', True)
+
+    def nativeEvent(self, event_type, message):
+        monitor = getattr(self, 'monitor', None)
+        if monitor and not self.is_quitting:
+            monitor.native_event(message)
+        return super().nativeEvent(event_type, message)
+
+    def safety_stop(self, reason):
+        with self.engine.lock:
+            self.engine.enabled = False
+            self.engine.stop_all(reason)
+            self.engine.cancel_capture()
+            self.engine.held.clear()
+        if getattr(self.dialog, 'capturing', False):
+            self.dialog.reject()
+        self.notify(reason+'，已停用', True)
+        self.refresh()
+
+    def update_policy(self):
+        self.recent_target = 0.
+        self.target = self.options.get('target', '') if self.options.get('restrict') else ''
+        if self.monitor:
+            self.install_monitor()
+        self.engine.output_block_reason = (self.options_error or
+                                           ('目标应用已改变，已停止' if self.target else '指针在连点器内，已停止'))
+
+    def can_output(self):
+        return not self.options_error and targets.allowed(self.target)
+
+    def check_target(self):
+        if self.target or self.options.get('suggest'):
+            self.foreground_changed(targets.foreground_path())
+
+    def foreground_changed(self, active):
+        if not self.options.get('target') or self.is_quitting:
+            return
+        if targets.matches(active, self.options['target']):
+            self.recent_target = monotonic()
+        elif self.target and any(c.run for c in self.engine.channels):
+            self.engine.stop_all('前台已切换')
+            self.notify('目标已切换，已停止', True)
+
+    def recommendation(self):
+        name = self.options.get('suggest')
+        if name and self.recent_target and monotonic()-self.recent_target < 5:
+            return next((p for p in self.configs if p['name'] == name), None)
+        return None
+
+    def system_changed(self, *_):
+        if not self.is_quitting and self.options.get('theme', 'system') == 'system':
+            appearance.apply(self.options)
+
+    def set_appearance(self, **changes):
+        self.options.update(changes)
+        appearance.apply(self.options)
+        if not self.dialog:
+            self.save_options()
+
+    def save_options(self):
+        if self.options_error:
+            return
+        data = dict(self.options, schemaVersion=2, profile=self.current_profile,
+                    hud=self.hud.preferences())
+        try:
+            atomic_save(self.home/'preferences.v2.json', data)
+        except (ValueError, OSError) as exc:
+            self.save_result = '本机偏好保存失败'
+            self.notify(self.save_result+' · '+str(exc), True)
+
+    def reload_profiles(self):
+        try:
+            self.configs = load_profiles(self.home)
+            self.profiles_error = ''
+        except (ValueError, OSError) as exc:
+            self.configs, self.profiles_error = [], str(exc)
+
+    def set_current_profile(self, name):
+        self.current_profile = name
+        saved = next((p for p in self.configs if p['name'] == name), None)
+        if name:
+            current = engine_data(self.engine)
+            self._snapshot = {key: saved[key] for key in current} if saved else current
+        else:
+            self._snapshot = None
+
+    def profile_dirty(self):
+        return bool(self.current_profile and self._snapshot != engine_data(self.engine))
+
+    def set_menu(self, opened):
+        self.menu_open = opened
+        self.focus_changed(None, self.focusWidget())
 
     def focus_changed(self, old, new):
-        blocked = bool(self.dialog or self.hud.editing or isinstance(new, QDoubleSpinBox))
-        self.engine.suspend(blocked)
+        if self.is_quitting:
+            return
+        reason = ''
+        if self.dialog:
+            reason = ('绑定中' if getattr(self.dialog, 'capturing', False)
+                      else '预演中' if isinstance(self.dialog, PreviewSheet) else '设置中')
+        elif self.hud.editing:
+            reason = '编辑悬浮窗'
+        elif self.menu_open:
+            reason = '菜单已打开'
+        elif isinstance(new, QDoubleSpinBox) or (isinstance(new, Range) and new.keyboard_focus):
+            reason = '调速中'
+        self.engine.suspend(bool(reason), reason)
 
-    def hint(self):
-        if self.hud.editing:
-            text = '拖动 HUD 移动，拖动下方两角缩放，双击锁定。编辑时暂停连点。'
-        elif not any(c.trigger for c in self.engine.channels):
-            text = '先绑定触发键，启用后按住连点，松开即停'
+    def schedule_history(self):
+        if not self._loading and self._baseline is not None:
+            self.history_timer.start(260)
+
+    def checkpoint(self):
+        if self._baseline is None or self._loading:
+            return
+        if any(p.slider.drag for p in self.panels):
+            self.schedule_history()
+            return
+        self.history_timer.stop()
+        current = engine_data(self.engine)
+        if current != self._baseline:
+            self._history.append(self._baseline)
+            self._history = self._history[-20:]
+            self._baseline = current
+            self._redo.clear()
+
+    def history_step(self, source, destination):
+        if self.dialog or isinstance(self.focusWidget(), (QLineEdit, QDoubleSpinBox)):
+            return
+        self.checkpoint()
+        if source and not any(p.slider.drag for p in self.panels):
+            destination.append(self._baseline)
+            self._baseline = source.pop()
+            self.apply_config(self._baseline, history=False)
+
+    def undo(self):
+        self.history_step(self._history, self._redo)
+
+    def redo(self):
+        self.history_step(self._redo, self._history)
+
+    def more_menu(self, pos):
+        self.set_menu(True)
+        self.checkpoint()
+        menu = QMenu(self)
+        menu.addAction('撤销参数更改  Ctrl+Z', self.undo).setEnabled(bool(self._history))
+        menu.addAction('重做  Ctrl+Y', self.redo).setEnabled(bool(self._redo))
+        menu.addSeparator()
+        menu.addAction('展开主窗口' if self.mini else '迷你窗口  Ctrl+M', self.toggle_mini)
+        menu.addAction('设置  Ctrl+,', self.open_settings)
+        menu.exec(self.mapToGlobal(pos))
+        self.set_menu(False)
+        menu.deleteLater()
+
+    def channel_action(self, index, action):
+        if action == 'task':
+            self.open_settings(channel=index)
+        elif action == 'reset':
+            self.engine.clear_counts(index)
         else:
-            text = '按住触发键连点，松开即停    ·    Esc 停止全部通道'
-        self.tip.setText(text)
-        self.tip.setStyleSheet('color:'+MUTED)
-        self.tip.setToolTip('')
+            data = engine_data(self.engine)
+            a, b = data['channels'][index], data['channels'][1-index]
+            if action == 'copy':
+                for key in ('cps_low', 'cps_high', 'mode'):
+                    a[key] = b[key]
+                for key in ('smoothness', 'ramp_ms'):
+                    a['task'].pop(key, None)
+                    if key in b['task']:
+                        a['task'][key] = b['task'][key]
+            elif action == 'swap':
+                data['channels'].reverse()
+            try:
+                self.apply_config(data)
+            except ValueError as exc:
+                self.notify(str(exc), True)
+
+    def toggle_mini(self):
+        self.expand() if self.mini else self.show_mini()
+
+    def show_mini(self):
+        if not self.mini:
+            self.normal_bounds = geometry_data(self)
+            self.mini = True
+            self.showNormal()
+            self.body.hide()
+            self.wordmark.show()
+            self.expand_button.show()
+            self.mini_summary.show()
+            self.pin.hide()
+            self.setMinimumSize(428, 164)
+            self.resize(460, 164)
+            self.refresh()
+        self.show_window()
+
+    def expand(self):
+        if self.mini:
+            self.mini = False
+            self.mini_summary.hide()
+            self.expand_button.hide()
+            self.pin.show()
+            self.body.show()
+            self.setMinimumSize(*self.full_minimum)
+            restore(self, self.normal_bounds)
+            self.reflow()
+        self.show_window()
 
     def notify(self, text, error=False):
-        self.tip.setText(self.tip.fontMetrics().elidedText(text, Qt.ElideRight, self.width()-60))
+        room = max(160, self.tip.width()-4)
+        self.tip.setText(self.tip.fontMetrics().elidedText(text, Qt.ElideRight, room))
         self.tip.setToolTip(text)
-        self.tip.setStyleSheet('color:'+(RED if error else TEXT))
-        self.message_timer.start(3800)
+        self.tip.setProperty('baseInk', RED if error else TEXT)
+        self.tip.setStyleSheet('color:'+glass.tone(RED if error else TEXT))
+        self.message_timer.start(4000 if error else 2200)
+
+    def clear_notice(self):
+        self.tip.setProperty('baseInk', TEXT)
+        self.tip.setStyleSheet('color:'+glass.tone(TEXT))
+        self.tip.clear()
+        self.tip.setToolTip('')
 
     def toggle_enabled(self):
         self.engine.toggle()
         if self.engine.enabled and not any(c.trigger for c in self.engine.channels):
-            self.notify('已启用，请先为通道绑定触发键')
+            self.notify('请先绑定触发键')
         self.refresh()
 
     def stop_all(self):
         self.engine.stop_all()
-        self.notify('已停止全部通道，请松开后重新按下')
+        self.clear_notice()
         self.refresh()
 
     def toggle_pin(self, checked):
         self.setWindowFlag(Qt.WindowStaysOnTopHint, checked)
         self.show()
+        self.register_monitor()
         if self.hud.isVisible():
             self.hud.raise_()
 
@@ -410,11 +609,15 @@ class ClickerApp(QWidget):
         self.hud_edit.update()
         self.focus_changed(None, self.focusWidget())
         self.message_timer.stop()
-        self.hint()
+        self.clear_notice()
+        self.refresh()
 
     def popup(self, dlg):
+        self.checkpoint()
         self.dialog = dlg
-        self.engine.suspend(True)
+        self.focus_changed(None, self.focusWidget())
+        self.message_timer.stop()
+        self.clear_notice()
         dlg.finished.connect(self.popup_closed)
         dlg.open()
 
@@ -422,48 +625,85 @@ class ClickerApp(QWidget):
         self.engine.cancel_capture()
         self.dialog.deleteLater()
         self.dialog = None
+        self.checkpoint()
         self.focus_changed(None, self.focusWidget())
         self.refresh()
 
-    def open_profiles(self):
-        try:
-            self.configs = read_json(self.home/'configs.json', [])
-            if not all(isinstance(c, dict) and isinstance(c.get('name'), str) for c in self.configs):
-                raise ValueError('配置格式错误，请检查 configs.json')
-        except ValueError as exc:
-            self.notify(str(exc), True)
+    def open_preview(self):
+        if self.dialog:
             return
-        self.popup(Profiles(self))
+        self.engine.suspend(True)
+        dlg = PreviewSheet(self)
+        self.popup(dlg)
+        dlg.play_pause()
+        self.refresh()
+
+    def open_profiles(self):
+        if not self.dialog:
+            self.engine.suspend(True, '设置中')
+            self.reload_profiles()
+            self.popup(Profiles(self))
+
+    def open_settings(self, checked=False, *, channel=0, page=0):
+        if not self.dialog:
+            from options import Options
+            self.engine.suspend(True, '设置中')
+            self.reload_profiles()
+            self.popup(Options(self, channel, page))
 
     def capture(self, target):
         title = ['通道一触发键', '通道二触发键', '总开关键'][target]
         dlg = Sheet(self, '绑定'+title)
         dlg.capturing = True
-        dlg.stack.addWidget(label('请按下键盘键或鼠标侧键', 17, 600, BLUE))
-        dlg.stack.addWidget(label('绑定主鼠标键时请在窗口外点击，按 Esc 取消。', 13, 400, MUTED))
+        prompt = label('请按下键盘键或鼠标键', 17, 500, BLUE)
+        prompt.setAlignment(CENTER)
+        prompt.setMinimumHeight(58)
+        prompt.setToolTip('绑定鼠标左键、中键或右键时，请在窗口外点击')
+        dlg.prompt = prompt
+        dlg.stack.addWidget(prompt)
         actions = row()
-        clear = Button('解除绑定', accent=RED)
-        clear.clicked.connect(lambda: self.clear_trigger(target))
         cancel = Button('取消')
         cancel.clicked.connect(dlg.reject)
-        actions.addWidget(clear)
+        bound = self.engine.master if target == 2 else self.engine.channels[target].trigger
+        if bound:
+            clear = Button('解除绑定', accent=RED)
+            clear.clicked.connect(lambda: self.clear_trigger(target))
+            actions.addWidget(clear)
+        dlg.exchange = Button('交换绑定', style='main')
+        dlg.exchange.hide()
+        dlg.exchange.clicked.connect(self.exchange)
+        actions.addWidget(dlg.exchange)
         actions.addWidget(cancel)
         dlg.stack.addLayout(actions)
         self.popup(dlg)
         self.engine.begin_capture(target)
 
+    def exchange(self):
+        conflict = self.engine.binding_conflict
+        if conflict:
+            error = self.engine.swap_binding(*conflict)
+            if error:
+                self.dialog.prompt.setText(error)
+            else:
+                self.dialog.accept()
+
     def clear_trigger(self, target):
         self.engine.bind(target, None)
         self.dialog.accept()
-        self.notify('已解除绑定')
 
     def current_config(self):
         return dict(engine_data(self.engine), hud=dict(geometry_data(self.hud), visible=self.hud.isVisible()))
 
-    def apply_config(self, data):
+    def apply_config(self, data, history=True):
+        if history:
+            self.checkpoint()
         load_engine(self.engine, data)
+        self._loading = True
         for c in self.panels:
             c.reload()
+        self._loading = False
+        if history:
+            self.checkpoint()
         hud = data.get('hud')
         if isinstance(hud, dict):
             self.hud.edit(False)
@@ -473,20 +713,33 @@ class ClickerApp(QWidget):
         self.refresh()
 
     def save_session(self):
-        if not self.can_save:
-            return
-        data = dict(self.current_config(), window=geometry_data(self), pinned=self.pin.isChecked())
-        try:
-            atomic_save(self.home/'last_session.json', data)
-        except (OSError, ValueError) as exc:
-            self.notify('保存失败 · '+str(exc), True)
+        if self.can_save:
+            data = dict(self.current_config(), window=self.normal_bounds if self.mini else geometry_data(self),
+                        pinned=self.pin.isChecked())
+            try:
+                save_session(self.home, data)
+                self.save_result = '已保存'
+            except (OSError, ValueError) as exc:
+                self.save_result = '保存失败'
+                self.notify('保存失败 · '+str(exc), True)
+        else:
+            self.save_result = '原会话异常，已保留'
+        self.save_options()
 
     def refresh(self):
         while not self.engine.events.empty():
             kind, text = self.engine.events.get_nowait()
-            if self.dialog and not isinstance(self.dialog, Profiles) and self.engine.capture is None:
+            if getattr(self.dialog, 'capturing', False) and self.engine.capture is None:
+                if kind == 'error' and self.engine.binding_conflict:
+                    self.dialog.capturing = False
+                    self.dialog.prompt.setText(text)
+                    self.dialog.exchange.show()
+                    continue
                 self.dialog.accept()
-            self.notify(text, kind == 'error')
+            if kind == 'error':
+                self.notify(text, True)
+            elif kind == 'stop':
+                self.clear_notice()
         for panel in self.panels:
             panel.refresh()
         self.hud.refresh()
@@ -499,37 +752,56 @@ class ClickerApp(QWidget):
         title = '停用双通道' if enabled else '启用双通道'
         if self.toggle.text() != title:
             self.toggle.setText(title)
+        if self.mini:
+            self.mini_summary.setText('      '.join(
+                ('通道一  ', '通道二  ')[i] + ('交替' if i and self.engine.link_mode == 'alternate'
+                                              else (ch.trigger or {}).get('label', '未绑定'))
+                for i, ch in enumerate(self.engine.channels)))
         if running:
             self.status.put('运行中', TEAL)
+        elif enabled and self.engine.waiting_release and not self.engine.blocked:
+            self.status.put('请松键', '#896019')
         elif enabled:
-            self.status.put('已暂停' if self.engine.blocked else '已启用', TEAL)
+            self.status.put('已暂停' if self.engine.blocked else '已启用',
+                            '#896019' if self.engine.blocked else BLUE)
         else:
             self.status.put('未启用', MUTED)
-        if not self.tip.text():
-            self.hint()
+
+        self.status.setToolTip(self.engine.pause_reason or self.status.state[0])
+        if not self.message_timer.isActive():
+            reason = self.engine.pause_reason if enabled else ''
+            mode = {'exclusive': '互斥', 'alternate': '交替'}.get(self.engine.link_mode, '')
+            self.tip.setText(reason or mode)
+        if self.tray:
+            self.tray.setToolTip('DualClicker · '+self.status.state[0]+'\\n'+'  ·  '.join(
+                f'通道{i+1}  {ch.count:,} 次' for i, ch in enumerate(self.engine.channels)))
+        if hasattr(self, 'quick'):
+            self.quick.refresh()
 
     def setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
-        self.tray.setToolTip('双通道连点器 · Foamfish01')
-        menu = QMenu(self)
-        menu.addAction('显示窗口', self.show_window)
-        menu.addAction('全部停止', self.stop_all)
-        menu.addSeparator()
-        menu.addAction('退出程序', self.quit_app)
-        self.tray.setContextMenu(menu)
+        self.tray.setToolTip('DualClicker')
         self.tray.activated.connect(self.tray_action)
         self.tray.show()
 
+    def recover_hud(self):
+        self.hud.recover(self.screen())
+        self.toggle_hud(True)
+
     def tray_action(self, reason):
-        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.show_window()
+        if reason == QSystemTrayIcon.DoubleClick:
+            self.quick.hide()
+            self.expand()
+        elif reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.Context):
+            self.quick.show_at()
 
     def show_window(self):
         self.showNormal()
-        self.raise_()
-        self.activateWindow()
+        target = self.dialog or self
+        target.raise_()
+        target.activateWindow()
 
     def closeEvent(self, e):
         if self.is_quitting:
@@ -538,6 +810,9 @@ class ClickerApp(QWidget):
             if self.hud.editing:
                 self.toggle_edit()
             self.setFocus()
+            if not self.options.get('tray_seen'):
+                self.tray.showMessage('DualClicker', '程序仍在托盘运行，点击图标即可控制或退出。')
+                self.options['tray_seen'] = True
             self.save_session()
             self.hide()
             e.ignore()
@@ -549,6 +824,11 @@ class ClickerApp(QWidget):
             return
         self.is_quitting = True
         self.timer.stop()
+        self.history_timer.stop()
+        if self.monitor:
+            self.monitor.close()
+            self.watcher.stop()
+        self.quick.hide()
         self.engine.shutdown()
         if self.hooks:
             self.hooks.stop()
@@ -609,26 +889,48 @@ class ClickerApp(QWidget):
 def application():
     app = QApplication(sys.argv)
     app.setApplicationName('DualClicker')
+    app.setStyle('Fusion')
     app.setQuitOnLastWindowClosed(False)
     app.setFont(font(14))
-    app.setStyleSheet(STYLE)
+    appearance.apply({})
     return app
 
 
 if __name__ == '__main__':
+    from instance import InstanceGuard
     test = os.environ.get('CLICKER_SELFTEST') == '1'
+    app = application()
+    if test:
+        from uuid import uuid4
+        guard = InstanceGuard('DualClicker.test.'+uuid4().hex)
+    else:
+        guard = InstanceGuard()
+    try:
+        if not guard.acquire():
+            sys.exit(0)
+    except OSError:
+        if not test:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(None, 'DualClicker', '无法确认已有实例，请退出旧版后重试。')
+        sys.exit(1)
+    app.aboutToQuit.connect(guard.close)
     if test:
         from tempfile import TemporaryDirectory
         from pathlib import Path
         import inputs  # Also verify the packaged Windows input backends.
         temp = TemporaryDirectory()
-        app = application()
         win = ClickerApp(Path(temp.name).resolve(), test=True)
         win.show()
         win.toggle_hud(True)
-        QTimer.singleShot(500, win.quit_app)
+        QTimer.singleShot(100, win.open_preview)
+        QTimer.singleShot(360, lambda: win.dialog.reject() if win.dialog else None)
+        QTimer.singleShot(420, win.open_settings)
+        QTimer.singleShot(650, lambda: win.dialog.reject() if win.dialog else None)
+        QTimer.singleShot(760, win.quick.show_at)
+        QTimer.singleShot(890, lambda: win.quick.theme('dark'))
+        QTimer.singleShot(1100, win.quit_app)
     else:
-        app = application()
         win = ClickerApp()
         win.show()
+    guard.requested.connect(win.show_window)
     sys.exit(app.exec())

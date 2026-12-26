@@ -1,22 +1,25 @@
 """Shared vector materials, controls and channel panel."""
 import ctypes
 import math
+from pathlib import Path
+from PySide6.QtSvg import QSvgRenderer
 
-from PySide6.QtCore import (QPointF, QRectF, QSize, Qt, Signal, QVariantAnimation,
+from PySide6.QtCore import (QEvent, QPointF, QRectF, QSize, Qt, Signal, QVariantAnimation,
                             QEasingCurve, QLocale)
-from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QHBoxLayout, QLabel,
                                QSizePolicy, QWidget)
+from speed_range import Range
 
-INK = '#152946'
+INK = '#132944'
 TEXT = '#344b69'
 MUTED = '#526782'
-BLUE = '#175ed6'
+BLUE = '#145cce'
 TEAL = '#00796e'
 RED = '#bb3048'
 ACCENTS = [BLUE, TEAL]
-BRIGHTS = ['#347fff', '#12b8a5']
+BRIGHTS = ['#2169e8', '#039c8e']
 BUTTONS = ('left', 'right', 'middle')
 NAMES = ('左键', '右键', '中键')
 CENTER = Qt.AlignCenter
@@ -26,16 +29,36 @@ EXPAND = QSizePolicy.Expanding
 FIX = QSizePolicy.Fixed
 
 
+DARK = False
+SOLID = False
+REDUCED = False
+QUALITY = 'fine'
+DARK_COLORS = {INK: '#f1f6ff', TEXT: '#dce6f6', MUTED: '#afc3db', BLUE: '#90bcff',
+               TEAL: '#64e4cd', RED: '#ff9ca7', '#896019': '#ffd087',
+               BRIGHTS[0]: '#74adff', BRIGHTS[1]: '#47d6bc'}
+
+
+def tone(c):
+    return DARK_COLORS.get(c, c) if DARK and isinstance(c, str) else c
+
+
 def color(c, alpha=255):
-    v = QColor(c)
+    v = QColor(tone(c))
     v.setAlpha(round(alpha))
     return v
 
 
+def blend(a, b, t):
+    a, b = QColor(tone(a)), QColor(tone(b))
+    return QColor(*(round(x*(1-t)+y*t) for x,y in zip(a.getRgb(), b.getRgb())))
+
+
 def font(size=14, weight=400, latin=False):
-    f = QFont('Segoe UI' if latin else 'Microsoft YaHei UI')
+    f = QFont('Microsoft YaHei')
+    f.setHintingPreference(QFont.PreferNoHinting)
     f.setPixelSize(size)
-    f.setWeight(QFont.Weight(weight))
+    # YaHei ships a regular and a bold cut. Avoid synthesized intermediate strokes.
+    f.setWeight(QFont.Bold if weight >= 600 else QFont.Normal)
     return f
 
 
@@ -43,7 +66,8 @@ def label(text, size=14, weight=400, ink=TEXT, latin=False):
     w = QLabel(text)
     w.setTextFormat(Qt.PlainText)
     w.setFont(font(size, weight, latin))
-    w.setStyleSheet('color: ' + ink)
+    w.setProperty('baseInk', ink)
+    w.setStyleSheet('color: ' + tone(ink))
     return w
 
 
@@ -82,58 +106,85 @@ def box(p, r, rad, fill, stroke=None, width=1):
 
 
 def tint(p, r, radius=22, opacity=1.0):
-    """Satin core, dark lower lip, opposing highlights at the two edges."""
-    rim = linear(r, [(0, '#ffffff'), (.36, '#a0ffffff'), (.70, '#58adcae6'),
-                     (1, '#ecffffff')], True)
+    """A quiet translucent surface with a single light-catching edge."""
+    if SOLID:
+        box(p, r, radius, color('#101827' if DARK else '#ffffff'), color(MUTED, 171))
+        return
+    if DARK:
+        box(p, r, radius, linear(r, [(0, '#eb24354d'), (1, '#e4162337')], True),
+            linear(r, [(0, '#566a89a6'), (1, '#267e9db5')], True))
+        return
     white = lambda a: color('white', a * opacity)
-    box(p, r, radius, linear(r, [(0, white(222)), (.05, white(157)),
-        (.48, white(126)), (.92, white(152)), (1, white(204))]), rim, 1.35)
-    box(p, r.adjusted(1.5, 1.5, -1.5, -1.5), radius-1.5, Qt.NoBrush,
-        linear(r, [(0, white(134)), (.07, white(0)), (.89, white(0)),
-                   (1, color('#558ec2', 33))]), 1.5)
+    edge = linear(r, [(0, white(248)), (.34, white(174)),
+                      (.66, color('#96b6cd', 64)), (1, white(210))], True)
+    box(p, r, radius, linear(r, [(0, white(185)), (.5, white(151)),
+                                 (1, white(169))], True), edge, .95)
 
 
 def backdrop(p, r):
-    """A continuous sheet of water behind all panels, cached by the window."""
+    """One painted background. Light from the folds continues under the lenses."""
+    if SOLID:
+        box(p, r, 23, color('#060b14' if DARK else '#e9eff8'), color(MUTED))
+        return
     p.save()
     path = QPainterPath()
-    path.addRoundedRect(r, 26, 26)
+    path.addRoundedRect(r, 23, 23)
     p.setClipPath(path)
     p.translate(r.topLeft())
-    p.scale(r.width()/800, r.height()/620)
-    base = QRectF(0, 0, 800, 620)
-    p.fillRect(base, linear(base, [(0, '#eaf3ff'), (.45, '#d5ebff'), (1, '#b8e8ef')], True))
-    halo(p, 2, 322, 415, '#66a6ff', 190)
-    halo(p, 465, -12, 330, '#b7a1ff', 170)
-    halo(p, 763, 266, 355, '#66eddb', 194)
-    halo(p, 191, 567, 330, '#bcadff', 174)
-    halo(p, 635, 643, 290, '#e9ffff', 255)
-    # Curved translucent folds with edge highlights.
-    for i, (y, end, hue) in enumerate(((268, -125, '#77a3ff'),
-                                        (410, 44, '#697afc'), (546, 157, '#02bacc'),
-                                        (719, 295, '#87deff'))):
-        curve = QPainterPath(QPointF(-60, y))
-        curve.cubicTo(182, y-326+i*138, 442, end+534-i*66, 862, end-58)
-        sheet = QPainterPath(curve)
-        sheet.lineTo(860, 730)
-        sheet.lineTo(-60, 730)
-        sheet.closeSubpath()
-        grad = QLinearGradient(254, y-42, 341, y+205)
-        grad.setColorAt(0, color('white', 84))
-        grad.setColorAt(.33, color(hue, 67))
+    p.scale(r.width()/800, r.height()/530)
+    base = QRectF(0, 0, 800, 530)
+    if DARK:
+        p.fillRect(base, linear(base, [(0, '#0d1425'), (.5, '#101b2c'), (1, '#0b1a28')], True))
+        halo(p, 178, 35, 405, '#305497', 126)
+        halo(p, 674, 187, 360, '#086762', 114)
+        halo(p, 383, 521, 375, '#29435f', 97)
+        for y, hue in ((378, '#99bbff'), (496, '#79daeb')):
+            line = QPainterPath(QPointF(-20, y))
+            line.cubicTo(290, y-380, 526, y+138, 852, y-288)
+            p.strokePath(line, QPen(color(hue, 12), 19))
+            p.strokePath(line, QPen(color(hue, 49), 1.1))
+        p.restore()
+        box(p, r, 23, Qt.NoBrush, color('#a7caff', 78))
+        return
+    p.fillRect(base, linear(base, [(0, '#eff5ff'), (.50, '#dae8fa'), (1, '#d7f3f2')], True))
+    halo(p, 94, 246, 356, '#8ebaff', 209)
+    halo(p, 408, -4, 356, '#adaefc', 154)
+    halo(p, 742, 183, 295, '#67dacf', 193)
+    halo(p, 325, 549, 300, '#92b6fd', 123)
+    # Edge-lit sheets, each one defined in the same coordinate system as the
+    # controls. Contrast sits in the gaps, not behind the digits.
+    for start, points, hue, alpha in [
+            (135, (205, -91, 455, 273, 857, -67), '#6088ed', 90),
+            (389, (278, 38, 481, 509, 887, 66), '#668cf0', 75),
+            (543, (239, 300, 427, 626, 900, 194), '#2689c6', 104)]:
+        curve = QPainterPath(QPointF(-64, start))
+        curve.cubicTo(*points)
+        layer = QPainterPath(curve)
+        layer.lineTo(920, 620)
+        layer.lineTo(-70, 620)
+        layer.closeSubpath()
+        grad = QLinearGradient(144, start-115, 172, start+53)
+        grad.setColorAt(0, color('white', 108))
+        grad.setColorAt(.34, color(hue, alpha))
         grad.setColorAt(1, color(hue, 0))
-        p.fillPath(sheet, grad)
-        for width, opacity in [(56, 12), (28, 19), (13, 25), (4, 58), (1.35, 167)]:
-            p.strokePath(curve, QPen(color('white', opacity), width))
-    halo(p, 370, 309, 307, '#f5fbff', 148)
-    halo(p, 36, 19, 213, '#ffffff', 176)
-    halo(p, 804, 545, 180, '#48bed6', 119)
+        p.fillPath(layer, grad)
+        for width, strength in ((34, 12), (15, 19), (6, 27), (1.05, 157)):
+            p.strokePath(curve, QPen(color('white', strength), width))
+    halo(p, 17, 5, 273, '#ffffff', 200)
+    halo(p, 397, 269, 274, '#eff6ff', 178)
+    halo(p, 762, 512, 183, '#81dce4', 127)
     p.restore()
-    box(p, r, 26, Qt.NoBrush, color('white', 210), 1.5)
+    box(p, r, 23, Qt.NoBrush, color('white', 212), 1.1)
 
 
 # 24-unit stroke icons, sharing the same cap, join and optical size.
 STROKES = {
+    'exit': [[(11, 4), (5, 4), (5, 20), (11, 20)], [(10, 12), (21, 12)],
+             [(17, 8), (21, 12), (17, 16)]],
+    'settings': [[(3, 7), (7, 7)], [(13, 7), (21, 7)], [(3, 17), (11, 17)], [(17, 17), (21, 17)],
+                 [(7, 7), (8, 5), (10, 4), (12, 5), (13, 7), (12, 9), (10, 10), (8, 9), (7, 7)],
+                 [(11, 17), (12, 15), (14, 14), (16, 15), (17, 17), (16, 19), (14, 20), (12, 19), (11, 17)]],
+    'expand': [[(4, 10), (4, 4), (10, 4)], [(14, 20), (20, 20), (20, 14)], [(4, 4), (20, 20)]],
     'close': [[(6, 6), (18, 18)], [(18, 6), (6, 18)]],
     'minus': [[(5, 12), (19, 12)]],
     'plus': [[(5, 12), (19, 12)], [(12, 5), (12, 19)]],
@@ -147,6 +198,7 @@ STROKES = {
              [(9, 19), (12, 22), (15, 19)], [(5, 9), (2, 12), (5, 15)],
              [(19, 9), (22, 12), (19, 15)]],
     'wave': [[(2, 12), (6, 12), (9, 4), (14, 20), (17, 12), (22, 12)]],
+    'play': [[(7, 4), (20, 12), (7, 20), (7, 4)]],
     'folder': [[(3, 9), (21, 9), (21, 18), (20, 19), (4, 19), (3, 18), (3, 5),
                (4, 4), (9, 4), (12, 7), (20, 7), (21, 8), (21, 9)]],
     'power': [[(12, 2), (12, 11)]],
@@ -163,14 +215,14 @@ def icon(p, name, x, y, size, ink, width=1.85):
     p.save()
     p.translate(x-size/2, y-size/2)
     p.scale(size/24, size/24)
-    p.setPen(QPen(QColor(ink), width, Qt.SolidLine, ROUND, Qt.RoundJoin))
+    p.setPen(QPen(color(ink), width, Qt.SolidLine, ROUND, Qt.RoundJoin))
     p.setBrush(Qt.NoBrush)
     for line in STROKES.get(name, ()):
         p.drawPolyline([QPointF(*point) for point in line])
     if name == 'power':
         p.drawArc(QRectF(3.5, 3.7, 17, 17), 128*16, 284*16)
     elif name == 'stop':
-        box(p, QRectF(4, 4, 16, 16), 4, QColor(ink))
+        box(p, QRectF(4, 4, 16, 16), 4, color(ink))
     elif name == 'monitor':
         p.drawRoundedRect(QRectF(2, 3, 20, 14), 2.5, 2.5)
     elif name == 'key':
@@ -186,71 +238,160 @@ def icon(p, name, x, y, size, ink, width=1.85):
         p.drawLine(QPointF(12, 2), QPointF(12, 10.4))
         p.drawLine(QPointF(4.5, 10.4), QPointF(19.5, 10.4))
         if name in ('left', 'right'):
-            p.fillRect(QRectF(4 if name == 'left' else 12, 1, 8, 9.5), QColor(ink))
+            p.fillRect(QRectF(4 if name == 'left' else 12, 1, 8, 9.5), color(ink))
         elif name == 'middle':
-            box(p, QRectF(9.4, 3.5, 5.2, 6), 2.6, QColor(ink))
+            box(p, QRectF(9.4, 3.5, 5.2, 6), 2.6, color(ink))
     p.restore()
 
 
 def logo(size):
+    """Use the same vector master for the window, taskbar, tray and executable."""
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
+    svg = QSvgRenderer(str(Path(__file__).resolve().parent/'assets'/'dualclicker.svg'))
+    if not svg.isValid():
+        p = painter(pix)
+        p.scale(size/64, size/64)
+        box(p, QRectF(1, 1, 62, 62), 15, color('#102447'))
+        p.setPen(QPen(color('#77dfe9'), 8, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(QRectF(12, 12, 40, 40), -35*16, 165*16)
+        p.setBrush(color('white'))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon([QPointF(10, 24), QPointF(21, 55), QPointF(28, 43), QPointF(40, 37)])
+        p.end()
+        return pix
     p = painter(pix)
-    r = QRectF(1, 1, size-2, size-2)
-    box(p, r, size*.30, linear(r, [(0, '#71dcff'), (.44, '#327fff'),
-        (1, '#403ed4')], True), color('white', 203), size*.025)
-    p.scale(size/40, size/40)
-    p.setPen(QPen(color('white', 240), 2.2, Qt.SolidLine, ROUND, Qt.RoundJoin))
-    p.setBrush(QColor('white'))
-    p.drawPolygon([QPointF(*v) for v in [(14, 14), (30, 20.5), (23, 23),
-                                          (20.5, 30)]])
-    p.drawLine(22, 22, 29, 29)
-    for a,b,c,d in ((9, 9, 11, 11), (16, 7, 16, 9), (7, 16, 9, 16), (21, 11, 23, 9)):
-        p.drawLine(a,b,c,d)
+    svg.render(p, QRectF(0, 0, size, size))
     p.end()
     return pix
 
 
-def animation(widget, callback):
-    a = QVariantAnimation(widget)
-    a.setEasingCurve(QEasingCurve.OutCubic)
-    a.setDuration(170)
+def motion_enabled():
+    """Honour the Windows client-area animation preference."""
+    if REDUCED or QUALITY == 'flat':
+        return False
     try:
         enabled = ctypes.c_int()
         if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
-            if not enabled.value:
-                a.setDuration(0)
+            return bool(enabled.value)
     except AttributeError:
         pass
+    return True
+
+
+def animation(widget, callback, duration=170):
+    a = QVariantAnimation(widget)
+    a.setEasingCurve(QEasingCurve.OutCubic)
+    a.setProperty('motionDuration', duration)
+    a.setDuration(duration if motion_enabled() else 0)
     a.valueChanged.connect(callback)
     return a
 
 
+def _surface(p, bg, origin, r, radius):
+    """Refract the window's own texture. Each band is one physical pixel.
+
+    The offset and its first derivative vanish at both edges of the bevel.
+    Paint outer to inner, clipping to rounded contours, then cache the result.
+    """
+    scale = bg.devicePixelRatio()
+    path = QPainterPath()
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    n = max(5, round(11*scale))
+    for i in range(n+1):
+        t = i/n
+        inset = i/scale
+        bend = 3.2 * 16*t*t*(1-t)*(1-t)
+        rim = r.adjusted(inset, inset, -inset, -inset)
+        path.clear()
+        path.addRoundedRect(rim, radius-inset, radius-inset)
+        if i != n:
+            # Restrict actual painting to a thin band, avoiding a full redraw
+            # for every sample on large high-DPI panes.
+            inner = rim.adjusted(2/scale, 2/scale, -2/scale, -2/scale)
+            path.addRoundedRect(inner, radius-inset-2/scale, radius-inset-2/scale)
+        p.setClipPath(path)
+        src = rim.translated(origin).adjusted(bend, bend, -bend, -bend)
+        p.drawPixmap(rim, bg, QRectF(src.topLeft()*scale, src.size()*scale))
+    p.restore()
+
+
 class Panel(QWidget):
+    """Cached glass, with a local reflection that follows a nearby pointer."""
+    def __init__(self):
+        super().__init__()
+        self._cache_key = self._surface = None
+        self._light = QPointF()
+        self._intensity = 0.
+        self._fade = animation(self, self._light_level, 150)
+        self.setAttribute(Qt.WA_Hover)
+
+    def _light_level(self, value):
+        self._intensity = value
+        self.update()
+
+    def event(self, e):
+        if e.type() in (QEvent.HoverEnter, QEvent.HoverMove, QEvent.HoverLeave):
+            if self._fade.duration():
+                leave = e.type() == QEvent.HoverLeave
+                if not leave:
+                    self._light = e.position()
+                    self.update()
+                if e.type() != QEvent.HoverMove:
+                    self._fade.stop()
+                    self._fade.setStartValue(self._intensity)
+                    self._fade.setEndValue(0. if leave else 1.)
+                    self._fade.start()
+        return super().event(e)
+
     def paintEvent(self, event):
-        p = painter(self)
-        r = QRectF(self.rect()).adjusted(3, 2, -3, -6)
-        for i in (1, 2, 3):
-            box(p, r.adjusted(-i, 2, i, i+2), 22+i, color('#2c579a', 9))
-        # Sample the actual backdrop through a curved rim. Each inset bends
-        # the image a little further inwards. Text is drawn above the lens.
         bg = getattr(self.window(), 'bg', None)
-        if bg and not bg.isNull():
-            p.save()
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            ratio = bg.devicePixelRatio()
-            offset = QPointF(self.mapTo(self.window(), self.rect().topLeft()))
-            for inset, bend in ((0, -6), (1.5, 0), (3, 5), (5, 9)):
-                clip = QPainterPath()
-                clip.addRoundedRect(r.adjusted(inset, inset, -inset, -inset), 22-inset, 22-inset)
-                p.setClipPath(clip)
-                src = r.translated(offset).adjusted(bend, bend, -bend, -bend)
-                p.drawPixmap(r, bg, QRectF(src.topLeft()*ratio, src.size()*ratio))
-            p.restore()
-        tint(p, r, opacity=.94)
-        box(p, r.adjusted(2, 2, -2, -2), 20, Qt.NoBrush, linear(r, [
-            (0, '#adffffff'), (.15, '#04ffffff'), (.75, '#00ffffff'), (1, '#76ffffff')], True), 2.5)
+        scale = self.devicePixelRatioF()
+        origin = QPointF(self.mapTo(self.window(), self.rect().topLeft()))
+        key = self.size(), scale, origin, bg.cacheKey() if bg else 0
+        r = QRectF(self.rect()).adjusted(3, 2, -3, -5)
+        if key != self._cache_key:
+            self._cache_key = key
+            self._surface = QPixmap(self.size()*scale)
+            self._surface.setDevicePixelRatio(scale)
+            self._surface.fill(Qt.transparent)
+            p = painter(self._surface)
+            for i in (3, 2, 1):
+                box(p, r.adjusted(-i, 1, i, 1.5+i), 21+i, color('#355a87', 5))
+            if QUALITY == 'fine' and not SOLID and bg and not bg.isNull():
+                _surface(p, bg, origin, r, 21)
+            tint(p, r, 21, .99)
+            p.end()
+        p = painter(self)
+        p.drawPixmap(0, 0, self._surface)
+        if self._intensity > .001 and self._fade.duration() and not SOLID:
+            g = QRadialGradient(self._light, 144)
+            g.setColorAt(0, color('white', 226*self._intensity))
+            g.setColorAt(1, color('white', 0))
+            box(p, r, 21, Qt.NoBrush, QBrush(g), 1.55)
         p.end()
+
+
+def keycap(p, r, radius, hover, down, accent, stop=False):
+    """Diffuse face, a hairline at the rim and a soft contact shadow."""
+    if SOLID:
+        box(p, r, radius, color('#203149' if DARK else '#ffffff'), color(accent, 155))
+        return
+    face = '#aac9fc' if DARK else '#ffffff'
+    base = 29 if DARK else 178
+    lift = 1-down
+    shadow = '#030811' if DARK else '#2a4c7c'
+    box(p, r.translated(0, 1.35*lift), radius, color(shadow, 37*lift if DARK else 20*lift))
+    rim = linear(r, [(0, color('#c4deff' if DARK else '#ffffff', 59 if DARK else 252)),
+                     (.48, color('#8ca8cc', 40 if DARK else 56)),
+                     (1, color('#6384ad', 43 if DARK else 79))])
+    fill = linear(r, [(0, color(face, base+hover*(11 if DARK else 29))),
+                      (1, color(face, base-(7 if DARK else 28)))], True)
+    box(p, r, radius, fill, rim, .96)
+    if stop or hover > 0:
+        box(p, r, radius, color(accent, (10 if stop else 0)+hover*8),
+            color(accent, (38 if stop else 0)+hover*54), .9)
 
 
 class Button(QAbstractButton):
@@ -261,17 +402,24 @@ class Button(QAbstractButton):
         self.setFixedHeight(height)
         self.setSizePolicy(EXPAND, FIX)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFont(font(16 if style in ('main','stop') else 14, 600 if style != 'flat' else 400))
+        self.setFont(font(15 if style in ('main', 'stop') else 14,
+                          600 if style in ('main', 'bind') else 400))
         self.setFocusPolicy(Qt.StrongFocus)
         self.setToolTip(tip)
         if tip:
             self.setAccessibleName(tip)
         self.level = 0.
-        self.anim = animation(self, self._set_level)
+        self.anim = animation(self, self._set_level, 130)
+        self.setMouseTracking(True)
+        self.light = None
+        self.pressure = 0.
+        self.press_anim = animation(self, self._set_pressure, 78)
+        self.pressed.connect(lambda: self._press(True))
+        self.released.connect(lambda: self._press(False))
         self.keyboard_focus = False
         if style == 'switch':
             self.pos = 0.
-            self.slide = animation(self, self._set_pos)
+            self.slide = animation(self, self._set_pos, 210)
             self.toggled.connect(self._slide)
 
     def _set_pos(self, value):
@@ -330,75 +478,117 @@ class Button(QAbstractButton):
     def leaveEvent(self, e):
         self._animate(0.)
 
+    def _press(self, pressed):
+        self.press_anim.stop()
+        if not self.isVisible() or self.autoRepeat():
+            self._set_pressure(float(pressed))
+            return
+        if self.press_anim.duration():
+            self.press_anim.setDuration(78 if pressed else 168)
+        self.press_anim.setStartValue(self.pressure)
+        self.press_anim.setEndValue(float(pressed))
+        self.press_anim.start()
+
+    def _set_pressure(self, value):
+        self.pressure = value
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self.anim.duration() and self.style in ('main', 'glass', 'bind', 'stop'):
+            self.light = event.position().x()
+            self.update()
+
     def paintEvent(self, event):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         x, y = r.center().x(), r.center().y()
-        h = self.level
-        if not self.isEnabled():
-            p.setOpacity(.48)
-        if self.isDown():
-            p.translate(0, 1)
-            r.adjust(1, 0, -1, -1)
+        h = self.level if self.isEnabled() else 0
         s = self.style
-        rad = min(r.height()/2, 13 if s in ('bind','glass') else 28)
-        ink = self.accent if self.isChecked() or h > .4 else TEXT
+        down = self.pressure if self.isEnabled() else 0
+        inset = min(2.2, r.width()*.014)*down
+        r.adjust(inset, 1.15*down, -inset, -.45*down)
+        rad = min(r.height()*.39, 16 if s in ('main','stop') else 12)
+        if s in ('main','glass','bind','stop'):
+            r.adjust(.7, .1, -.7, -1.2)
+            y = r.center().y()
+        ink = self.accent if self.isChecked() or h>.45 else TEXT
+        if not self.isEnabled():
+            ink = MUTED
+            p.setOpacity(.76)
         if s == 'main':
-            box(p, r.translated(0, 1.5), rad, color('#0a49c4', 90))
-            g = linear(r, [(0, '#689fff'), (.13, '#4389ff'), (.66, '#2467ed'),
-                           (.96, '#1e56dc'), (1, '#6596ff')])
-            box(p, r, rad, g, color('white', 182))
-            box(p, r, rad, color('white', h*31))
-            box(p, r.adjusted(2, 1.5, -2, -2.5), rad-2, Qt.NoBrush,
-                linear(r, [(0, '#99ffffff'), (.4, '#06ffffff'), (1, '#4fa6d5ff')]))
+            if not SOLID:
+                shadow = '#030815' if DARK else '#1c438d'
+                for spread, strength in ((1.6, 16), (.65, 25)):
+                    box(p, r.adjusted(-spread, 1, spread, 1+spread), rad+spread,
+                        color(shadow, strength*(1-down)))
+            stops = ([(0, '#427cec'), (.58, '#326be1'), (1, '#2c5fd1')] if DARK else
+                     [(0, '#2469e5'), (.52, '#195bda'), (1, '#174ec0')])
+            edge = linear(r, [(0, '#4c84ea'), (.56, '#235dd1'), (1, '#184aad')], True)
+            box(p, r, rad, linear(r, stops, True), edge, .9)
+            if not SOLID:
+                box(p, r.adjusted(.65, .65, -.65, -.65), rad-.65, Qt.NoBrush,
+                    linear(r, [(0, color('white', 69)), (.42, color('white', 6)),
+                               (1, color('white', 22))]), .8)
             ink = 'white'
-        elif s in ('flat', 'mode', 'square'):
-            box(p, r, rad, color(self.accent, (24 if self.isChecked() else 0)+h*22))
+        elif s == 'switch':
+            # Retain the thumb's leading edge when direction reverses.
+            pos = self.pos
+            stretch = math.sin(math.pi*pos)*3.4 + 1.4*down
+            c = blend('#435774' if DARK else '#9eafc4', '#2f6add' if DARK else '#185bd5', pos)
+            box(p, QRectF(x-21, y-12, 42, 24), 12, c)
+            rim = QRectF(x-18.6+18*pos-stretch*.5, y-9.5, 19.2+stretch, 19)
+            box(p, rim.translated(0, 1), 9.5, color('#051835', 55))
+            box(p, rim, 9.5, color('white', 251))
+        elif s in ('flat', 'mode', 'square','segment'):
+            if s == 'segment':
+                ink = self.accent if self.isChecked() else TEXT
+            opacity = 24 if self.isChecked() and s != 'segment' else 0
+            box(p, r, rad, color(self.accent, opacity+h*18))
         else:
-            tint(p, r, rad, .76+h*.22)
-            if self.isChecked():
-                box(p, r, rad, color(self.accent, 18), color(self.accent, 95))
-        if self.isDown():
-            box(p, r, rad, color(INK, 22))
+            if s == 'stop':
+                ink = RED if self.isEnabled() else MUTED
+            if s == 'bind' and not self.symbol:
+                ink = self.accent
+            keycap(p, r, rad, h, down, ink, s == 'stop' and self.isEnabled())
+        if s in ('main','glass','bind','stop') and h and self.anim.duration():
+            g = QRadialGradient(QPointF(self.light if self.light is not None else x, -5),
+                                min(r.width()*.62, 136))
+            g.setColorAt(0, color('white', (26 if s == 'main' else 21 if DARK else 62)*h))
+            g.setColorAt(1, color('white', 0))
+            box(p, r, rad, QBrush(g))
+        if down:
+            box(p, r, rad, color('#081733', 31*down))
+            p.translate(0, down*.45)
         if self.hasFocus() and self.keyboard_focus:
-            box(p, r, rad, Qt.NoBrush, color(self.accent, 215), 1.8)
-
+            box(p, r, rad, Qt.NoBrush, color(self.accent, 226), 1.8)
         p.setFont(self.font())
         fm = p.fontMetrics()
         text = self.text()
         if s == 'bind':
-            if self.symbol:
-                icon(p, self.symbol, r.left()+22, y, 18, self.accent)
-            icon(p, 'edit', r.right()-20, y, 16, MUTED)
-            p.setPen(QColor(INK if text != '点击绑定' else self.accent))
-            p.drawText(r, CENTER, fm.elidedText(text, Qt.ElideRight, int(r.width()-72)))
+            tw = r.width()-42 if self.symbol else r.width()-12
+            title = fm.elidedText(text, Qt.ElideRight, max(0,int(tw)))
+            gap = 24 if self.symbol else 0
+            if gap:
+                icon(p, self.symbol, x-(fm.horizontalAdvance(title)+gap)/2+8, y, 17, self.accent)
+            if text == '点击绑定':
+                p.setFont(font(14))
+            p.setPen(color(INK if text != '点击绑定' else self.accent))
+            p.drawText(r.adjusted(gap, 0, 0, 0), CENTER, title)
         elif s == 'mode':
-            p.setPen(QColor(self.accent))
+            p.setPen(color(self.accent))
             p.drawText(r.adjusted(1, 0, -14, 0), CENTER, text)
             icon(p, 'down', r.right()-12, y, 13, self.accent, 2.2)
-        elif s == 'switch':
-            on = self.isChecked()
-            box(p, QRectF(x-21, y-12, 42, 24), 12, QColor('#2273f3' if on else '#879ebc'))
-            box(p, QRectF(x-19+20*self.pos, y-9, 18, 18), 9, QColor('white'))
-        else:
-            is_stop = s == 'stop'
-            gap = (29 if s in ('main', 'stop') else 26) if text and self.symbol else 0
-            after = 46 if is_stop else 0
-            text = fm.elidedText(text, Qt.ElideRight, max(0, int(r.width()-gap-after-8)))
+        elif s != 'switch':
+            gap = (28 if s in ('main','stop') else 25) if text and self.symbol else 0
             tw = fm.horizontalAdvance(text)
-            start = x-(tw+gap+after)/2
+            start = x-(tw+gap)/2
             if self.symbol:
-                icon(p, self.symbol, start+10 if gap else x, y,
-                     21 if s == 'main' else 18, RED if is_stop else ink, 2 if s == 'main' else 1.8)
+                icon(p, self.symbol, start+9 if gap else x, y,
+                     20 if s == 'main' else 18, ink, 2 if s == 'main' else 1.8)
             if text:
-                p.setPen(QColor(ink))
+                p.setPen(color(ink))
                 p.drawText(QRectF(start+gap-2, r.y(), tw+4, r.height()), CENTER, text)
-            if is_stop:
-                tag = QRectF(start+gap+tw+10, y-11, 36, 22)
-                box(p, tag, 6, color('#ffffff', 106), color(MUTED, 75))
-                p.setFont(font(12, 600, True))
-                p.setPen(QColor(MUTED))
-                p.drawText(tag, CENTER, 'Esc')
         p.end()
 
 
@@ -419,7 +609,7 @@ class Stepper(QWidget):
         self.setSizePolicy(EXPAND, FIX)
         layout = row(0)
         self.setLayout(layout)
-        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setContentsMargins(3, 0, 3, 0)
         self.spin = Spin()
         self.spin.setAccessibleName(name)
         self.spin.setLocale(QLocale.c())
@@ -429,7 +619,7 @@ class Stepper(QWidget):
         self.spin.editingFinished.connect(self.spin.clearFocus)
         self.spin.setAlignment(CENTER)
         self.spin.setButtonSymbols(QDoubleSpinBox.NoButtons)
-        self.spin.setStyleSheet('QDoubleSpinBox { background:transparent; border:0; color:'+INK+
+        self.spin.setStyleSheet('QDoubleSpinBox { background:transparent; border:0; color:'+tone(INK)+
                                 '; selection-background-color:'+accent+'; }')
         self.spin.setFont(font(21, 600, True))
         self.spin.setSizePolicy(QSizePolicy.Ignored, FIX)
@@ -438,7 +628,7 @@ class Stepper(QWidget):
             if side > 0:
                 layout.addWidget(self.spin, 1)
             btn = tool('minus' if side < 0 else 'plus', ('降低' if side < 0 else '提高')+name,
-                       lambda checked=False, d=side: self.spin.stepBy(d), 32, accent)
+                       lambda checked=False, d=side: self.spin.stepBy(d), 28, accent)
             btn.setAutoRepeat(True)
             btn.setAutoRepeatDelay(350)
             btn.setAutoRepeatInterval(65)
@@ -447,13 +637,25 @@ class Stepper(QWidget):
     def paintEvent(self, event):
         p = painter(self)
         rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
-        tint(p, rect, 15, .91)
-        box(p, rect, 15, Qt.NoBrush, color(self.accent, 197 if self.spin.hasFocus() else 34),
-            1.6 if self.spin.hasFocus() else 1)
+        active = self.spin.hasFocus()
+        fill = color('#091526', 164 if active else 119) if DARK else color('#ffffff', 187 if active else 119)
+        stroke = color(self.accent, 193) if active else color('#7395b4', 69 if DARK else 53)
+        box(p, rect, 12, fill, stroke, 1.5 if active else .95)
         p.end()
 
 
 class Spin(QDoubleSpinBox):
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # Keep equal type sizes for both ends while leaving room for 99.99
+        # and the editor's caret, even in the narrowest window.
+        for size in (21, 20, 19, 18, 17, 16):
+            face = font(size, 600, True)
+            if QFontMetrics(face).horizontalAdvance('99.99')+8 <= self.width():
+                break
+        if self.font().pixelSize() != size:
+            self.setFont(face)
+
     def textFromValue(self, value):
         return f'{value:.2f}'.rstrip('0').rstrip('.')
 
@@ -470,71 +672,3 @@ class Spin(QDoubleSpinBox):
             super().wheelEvent(e)
         else:
             e.ignore()
-
-
-class Range(QWidget):
-    edited = Signal(float, float)
-
-    def __init__(self, accent):
-        super().__init__()
-        self.setFixedHeight(34)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip('拖动两端调整范围，拖动中间平移。数值相同时为固定速度。')
-        self.values = (20., 30.)
-        self.accent = accent
-        self.drag = None
-
-    def position(self, v, high=False):
-        # Reserve a separate thumb width on the right. Even a 1 CPS span
-        # can be adjusted with either handle without hitting its neighbour.
-        return 11 + (20 if high else 0) + (self.width()-42)*(math.sqrt(v)-1)/9
-
-    def value(self, pos, high=False):
-        frac = (pos-11-(20 if high else 0))/max(1, self.width()-42)
-        return round((1+9*min(1, max(0, frac)))**2)
-
-    def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton:
-            return
-        x = e.position().x()
-        l, h = self.position(self.values[0]), self.position(self.values[1], True)
-        if l+9 < x < h-9 and self.values[0] != self.values[1]:
-            part = 'both'
-        else:
-            part = 'low' if x < (l+h)/2 else 'high'
-        self.drag = (part, x, self.values)
-        if min(abs(x-l), abs(x-h)) > 9:
-            self.mouseMoveEvent(e)
-        self.update()
-
-    def mouseMoveEvent(self, e):
-        if not self.drag:
-            return
-        part, x, (a, b) = self.drag
-        v = self.value(e.position().x(), part == 'high')
-        if part == 'both':
-            d = min(100-b, max(1-a, self.value(e.position().x()-10)-self.value(x-10)))
-            self.edited.emit(a+d, b+d)
-        elif part == 'low':
-            self.edited.emit(min(v,b), b)
-        else:
-            self.edited.emit(a, max(v,a))
-
-    def mouseReleaseEvent(self, e):
-        self.drag = None
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        a, b = self.position(self.values[0]), self.position(self.values[1], True)
-        box(p, QRectF(10, 11, self.width()-20, 5), 2.5, color('#7794b3', 64))
-        box(p, QRectF(a, 11, max(1, b-a), 5), 2.5, QColor(self.accent))
-        for j in range(41):
-            x = 11+(self.width()-22)*j/40
-            p.setPen(QPen(color(self.accent if a <= x <= b else MUTED, 117 if j%5 == 0 else 56), 1))
-            p.drawLine(QPointF(x, 23), QPointF(x, 29 if j%5 == 0 else 26))
-        for x in sorted({a,b}):
-            halo(p, x, 15, 14, INK, 97)
-            box(p, QRectF(x-9, 4.5, 18, 18), 9, QColor('white'), color(self.accent, 135), 1.15)
-            box(p, QRectF(x-5, 8.5, 10, 10), 5, QColor(self.accent))
-        p.end()
