@@ -168,8 +168,7 @@ class ClickerApp(QWidget):
         area = QApplication.primaryScreen().availableGeometry()
         self.full_minimum = (min(area.width(), 396), min(area.height(), 160))
         self.setMinimumSize(*self.full_minimum)
-        self.resize(788, 510)
-        self.resize(min(area.width(), self.width()), min(area.height(), self.height()))
+        self.resize(min(area.width(), 748), min(area.height(), 432))
         self.move(area.center()-self.rect().center())
         self.message_timer = QTimer(self, singleShot=True)
         self.message_timer.timeout.connect(self.clear_notice)
@@ -221,7 +220,7 @@ class ClickerApp(QWidget):
 
     def _build(self):
         self.stack = QVBoxLayout(self)
-        self.stack.setContentsMargins(19, 13, 19, 19)
+        self.stack.setContentsMargins(19, 13, 19, 14)
         self.stack.setSpacing(0)
         head = row(6)
         head.setContentsMargins(6, 0, 0, 0)
@@ -240,7 +239,10 @@ class ClickerApp(QWidget):
         self.tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         head.addWidget(self.tip, 1)
         self.status = Badge()
+        self.run_controls = HotkeyControls(self)
+        self.toggle, self.stop = self.run_controls.toggle, self.run_controls.stop
         head.addWidget(self.status)
+        head.addWidget(self.stop)
         self.pin = tool('pin', '窗口置顶', self.toggle_pin)
         self.pin.setCheckable(True)
         self.pin.setChecked(True)
@@ -264,7 +266,7 @@ class ClickerApp(QWidget):
         self.body.setWidget(content)
         content.setAutoFillBackground(False)
         body = QVBoxLayout(content)
-        body.setContentsMargins(0, 13, 0, 12)
+        body.setContentsMargins(0, 11, 0, 10)
         body.setSpacing(0)
         self.lane_tabs = LaneSelector()
         self.lane_tabs.hide()
@@ -280,41 +282,6 @@ class ClickerApp(QWidget):
             panel.notice.connect(lambda text: self.notify(text, True))
             cards.addWidget(panel, 1)
         body.addLayout(cards, 1)
-        body.addSpacing(3)
-        self.controls = controls = row(5)
-        controls.setContentsMargins(5, 0, 5, 0)
-        self.profiles = Button('方案', 'folder', 'flat', 39, tip='配置方案')
-        self.profiles.setFixedWidth(83)
-        self.profiles.clicked.connect(self.open_profiles)
-        self.preview = Button('预演', 'play', 'flat', 39, tip='预演两路节奏，不发送点击')
-        self.preview.setFixedWidth(83)
-        self.preview.clicked.connect(self.open_preview)
-        controls.addWidget(self.profiles)
-        controls.addWidget(self.preview)
-        controls.addStretch(1)
-        controls.addWidget(label('开关快捷键', 14, 500))
-        self.master = Button(style='bind', height=39, tip='切换热键监听，不会直接点击')
-        self.master.setMinimumWidth(88)
-        self.master.setMaximumWidth(166)
-        self.master.clicked.connect(lambda: self.capture(2))
-        controls.addWidget(self.master, 2)
-        controls.addStretch(1)
-        self.hud_controls = hud_controls = row(5)
-        hud_controls.addWidget(label('悬浮窗', 14, 500))
-        self.switch = Button(style='switch', height=39, tip='显示悬浮窗')
-        self.switch.setFixedWidth(49)
-        self.switch.setCheckable(True)
-        self.switch.clicked.connect(self.toggle_hud)
-        hud_controls.addWidget(self.switch)
-        self.hud_edit = Button('编辑', 'move', 'flat', 39, tip='调整悬浮窗位置和大小')
-        self.hud_edit.setFixedWidth(72)
-        self.hud_edit.clicked.connect(self.toggle_edit)
-        hud_controls.addWidget(self.hud_edit)
-        controls.addLayout(hud_controls)
-        body.addLayout(controls)
-        self.second_row = row(5)
-        self.second_row.addStretch()
-        body.addLayout(self.second_row)
         self.narrow = False
         self.compact_body = QWidget()
         self.compact_body.hide()
@@ -338,11 +305,71 @@ class ClickerApp(QWidget):
         self.mini_summary.setAlignment(CENTER)
         self.mini_summary.hide()
         self.stack.addWidget(self.mini_summary)
-        self.run_controls = HotkeyControls(self)
-        self.toggle, self.stop = self.run_controls.toggle, self.run_controls.stop
-        self.stack.addWidget(self.run_controls, 0, Qt.AlignHCenter)
+        self._build_footer()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self.more_menu)
+
+    def _build_footer(self):
+        footer = row(0)
+        left, right = row(3), row(3)
+        self.profiles = Button('方案', 'folder', 'flat', 38, tip='配置方案')
+        self.profiles.clicked.connect(self.open_profiles)
+        self.preview = Button('预演', 'play', 'flat', 38, tip='预演两路节奏，不发送点击')
+        self.preview.clicked.connect(self.open_preview)
+        left.addWidget(self.profiles)
+        left.addWidget(self.preview)
+        left.addStretch()
+        right.addStretch()
+        self.master = Button('快捷键', 'key', 'flat', 38, tip='设置开关快捷键')
+        self.master.clicked.connect(lambda: self.capture(2))
+        right.addWidget(self.master)
+        self.switch = Button('悬浮窗', 'monitor', 'flat', 38, tip='显示悬浮窗')
+        self.switch.setCheckable(True)
+        self.switch.clicked.connect(self.toggle_hud)
+        self.hud_edit = tool('move', '调整悬浮窗位置和大小', self.toggle_edit, 34)
+        right.addWidget(self.hud_edit)
+        right.addWidget(self.switch)
+        footer.addLayout(left, 1)
+        footer.addWidget(self.run_controls)
+        footer.addLayout(right, 1)
+        self.stack.addLayout(footer)
+
+    def _fit_footer(self):
+        # Give the two tool groups equal space so the switch never moves when
+        # the HUD editor appears. The mini window only needs the switch.
+        width = self.width()
+        compact = width < 640
+        tiny = width < 514
+        shortcut_width = 36 if tiny else 76
+        hud_width = 36 if compact else 91
+        side = shortcut_width+hud_width+self.hud_edit.width()+6
+        main = max(130, min(272, width-38-2*side))
+        self.run_controls.setFixedWidth(min(216, width-130) if self.mini else main)
+        for button, text, full in ((self.profiles, '方案', 76), (self.preview, '预演', 76),
+                                   (self.switch, '悬浮窗', hud_width)):
+            button.setVisible(not self.mini)
+            button.setFixedWidth(36 if compact else full)
+            button.setText('' if compact else text)
+        self.master.setVisible(not self.mini)
+        self.master.setFixedWidth(shortcut_width)
+        self.hud_edit.setVisible(self.hud.isVisible() and (not self.mini or self.hud.editing))
+        self._sync_master()
+
+    def _fit_status(self, running):
+        live = self.status.state[0] not in ('待命', '未绑定', '已关闭')
+        self.status.setVisible(live and (not running or self.width() >= 450))
+        self.wordmark.setVisible(self.width() >= (570 if running else 462))
+
+    def _sync_master(self):
+        key = self.engine.master
+        name = key['label'] if key else '快捷键'
+        title = '' if self.width() < 514 else self.master.fontMetrics().elidedText(
+            name, Qt.ElideRight, self.master.width()-30)
+        hint = '开关快捷键 · '+name if key else '设置开关快捷键'
+        if self.master.text() != title or self.master.toolTip() != hint:
+            self.master.setText(title)
+            self.master.setToolTip(hint)
+            self.master.setAccessibleName(hint)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -375,17 +402,14 @@ class ClickerApp(QWidget):
             self.mini_summary.setVisible(mini)
             self.pin.setVisible(not (mini or short))
             self.refresh()
-        self.wordmark.setVisible(width >= 462)
+        self._fit_footer()
+        self._fit_status(not self.stop.isHidden())
         if mini or short:
             return
-        if not self.isMaximized() and height >= 456:
+        if not self.isMaximized() and height >= 424:
             self._last_editor = geometry_data(self)
         if compact != self.narrow:
             self.narrow = compact
-            old, new = ((self.controls, self.second_row) if compact
-                        else (self.second_row, self.controls))
-            old.removeItem(self.hud_controls)
-            new.addLayout(self.hud_controls)
             self.lane_tabs.setVisible(compact)
             for panel in self.panels:
                 panel.title.setText(('左键', '右键', '中键')[glass.BUTTONS.index(panel.ch.button)]
@@ -618,7 +642,7 @@ class ClickerApp(QWidget):
                 restore(self, saved)
             else:
                 area = self.screen().availableGeometry()
-                self.resize(min(788, area.width()), min(510, area.height()))
+                self.resize(min(748, area.width()), min(432, area.height()))
             self.reflow()
         self.show_window()
 
@@ -681,8 +705,12 @@ class ClickerApp(QWidget):
 
     def update_hud_controls(self):
         self.switch.setChecked(self.hud.isVisible())
-        self.hud_edit.setText('完成' if self.hud.editing else '编辑')
+        for button, tip in ((self.switch, '隐藏悬浮窗' if self.hud.isVisible() else '显示悬浮窗'),
+                            (self.hud_edit, '完成编辑' if self.hud.editing else '调整悬浮窗位置和大小')):
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
         self.hud_edit.symbol = 'check' if self.hud.editing else 'move'
+        self._fit_footer()
         self.hud_edit.update()
         self.focus_changed(None, self.focusWidget())
         self.message_timer.stop()
@@ -826,9 +854,7 @@ class ClickerApp(QWidget):
             if self.narrow:
                 panel.title.setText(glass.NAMES[glass.BUTTONS.index(panel.ch.button)])
         self.hud.refresh()
-        name = self.engine.master['label'] if self.engine.master else '点击绑定'
-        if self.master.text() != name:
-            self.master.setText(name)
+        self._sync_master()
         active = [ch for ch in self.engine.channels if ch.run]
         enabled = self.engine.enabled
         bound = self.has_trigger()
@@ -866,6 +892,8 @@ class ClickerApp(QWidget):
         else:
             self.status.put('已关闭', RED)
 
+        # Idle state already lives on the primary button.
+        self._fit_status(bool(active))
         self.status.setToolTip(self.engine.pause_reason or self.status.state[0])
         if not self.message_timer.isActive():
             reason = self.engine.pause_reason if enabled else ''

@@ -1,12 +1,15 @@
 """Compact native popup aligned to the tray on its own monitor."""
+from time import perf_counter
+
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QCursor, QPixmap
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtGui import QActionGroup, QCursor, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QVBoxLayout, QWidget
 
 import glass
-from glass import (ACCENTS, BLUE, INK, MUTED, RED, TEXT, TEAL, Button, animation,
+from glass import (ACCENTS, INK, MUTED, Button, animation,
                    backdrop, box, color, font, icon, label, logo, painter, row, tool)
-from panels import Badge, Segments
+from panels import Badge
+from appearance import THEMES
 from shadows import WindowShadow
 from profiles import activate_profile
 
@@ -15,30 +18,33 @@ class HotkeyControls(QWidget):
     """Keep the switch centred even when a running task ends under the pointer."""
     def __init__(self, owner, *, compact=False):
         super().__init__()
-        height, width, gap = (42, 86, 7) if compact else (52, 98, 10)
+        height = 42 if compact else 52
         self.setFixedHeight(height)
-        self.setMaximumWidth(340 + 2*(width+gap))
+        self.setMaximumWidth(526 if compact else 272)
         self.toggle = Button(style='main', height=height)
         self.toggle.setMinimumWidth(130)
         self.toggle.clicked.connect(owner.primary_action)
-        self.stop = Button('停止本次', style='stop', height=36 if compact else 40,
+        self.stop = Button('停止本次', style='stop', height=36,
                            tip='停止两路任务，保留热键  Esc')
-        self.stop.setFixedWidth(width)
+        self.stop.setFixedWidth(86)
         self.stop.setAccessibleName('停止本次')
         self.stop.setAccessibleDescription(self.stop.toolTip())
         self.stop.clicked.connect(owner.stop_all)
-        # Moving over the app can itself stop output. A click aimed at the
-        # disappearing stop button must never land on the hotkey switch.
-        policy = self.stop.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.stop.setSizePolicy(policy)
         self.stop.hide()
         self.stop.setEnabled(False)
         layout = row(0)
-        layout.addSpacing(width+gap)
+        if compact:
+            # Keep the centre stable even when window protection stops a task
+            # just before the pointer reaches the stop button.
+            policy = self.stop.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            self.stop.setSizePolicy(policy)
+            layout.addSpacing(93)
         layout.addWidget(self.toggle, 1)
-        layout.addSpacing(gap)
-        layout.addWidget(self.stop)
+        if compact:
+            layout.addSpacing(7)
+            layout.addWidget(self.stop)
+        # In the editor, Stop belongs next to the live status in the title bar.
         self.setLayout(layout)
 
     def sizeHint(self):
@@ -54,7 +60,7 @@ class Lane(QWidget):
     def __init__(self, owner, index):
         super().__init__()
         self.owner, self.index = owner, index
-        self.setFixedHeight(42)
+        self.setFixedHeight(38)
         self.last = None
 
     def refresh(self):
@@ -64,19 +70,19 @@ class Lane(QWidget):
             trigger = (ch.trigger or {}).get('label', '未绑定')
             if e.link_mode == 'alternate' and self.index:
                 trigger = '交替'
-            total = f'{ch.count:,} 次'
+            total = f'{ch.count:,} 次' if ch.count else ''
             if ch.delaying:
-                total = '倒计时'
+                total = f'{max(0., ch.started_at-perf_counter()):.1f} s 后开始'
             elif ch.resting:
                 total = '休息中'
-            elif ch.run and ch.cps:
-                total = f'{ch.cps:.1f} CPS'
+            elif ch.run:
+                total = f'{ch.cps:.1f} CPS' if ch.cps else '点击中'
             elif '到限' in ch.stop_reason or '完成' in ch.stop_reason:
                 total = ch.stop_reason
             state = (ch.button, trigger, total, bool(ch.run))
         if self.last != state:
             self.last = state
-            self.setAccessibleName(f'通道{self.index+1}，{trigger}，{total}')
+            self.setAccessibleName('，'.join(filter(None, (f'通道{self.index+1}', trigger, total))))
             self.update()
 
     def paintEvent(self, event):
@@ -85,16 +91,23 @@ class Lane(QWidget):
         button, trigger, total, running = self.last
         p = painter(self)
         ink = ACCENTS[self.index]
-        icon(p, button, 13, 21, 20, ink)
+        icon(p, button, 13, self.height()/2, 20, ink)
         p.setFont(font(14, 600))
         p.setPen(color(INK))
-        p.drawText(QRectF(33, 0, 65, 42), glass.LEFT, ('通道一', '通道二')[self.index])
-        p.setFont(font(14, 500))
-        p.setPen(color(MUTED))
-        p.drawText(QRectF(108, 0, 76, 42), glass.LEFT,
-                   p.fontMetrics().elidedText(trigger, Qt.ElideRight, 74))
-        p.setPen(color(ink if running else TEXT))
-        p.drawText(QRectF(171, 0, self.width()-176, 42), Qt.AlignRight | Qt.AlignVCenter, total)
+        p.drawText(QRectF(32, 0, 62, self.height()), glass.LEFT, ('通道一', '通道二')[self.index])
+        # Keep the trigger on the same trailing edge as counters come and go.
+        right = Qt.AlignRight | Qt.AlignVCenter
+        p.setFont(font(14, 400 if trigger == '未绑定' else 600))
+        p.setPen(color(MUTED if trigger == '未绑定' else INK))
+        key = p.fontMetrics().elidedText(trigger, Qt.ElideRight, 112)
+        key_width = p.fontMetrics().horizontalAdvance(key) + 4
+        x = self.width()-key_width-6
+        p.drawText(QRectF(x, 0, key_width, self.height()), right, key)
+        if total:
+            p.setFont(font(14, 500))
+            p.setPen(color(ink if running else MUTED))
+            rect = QRectF(93, 0, x-113, self.height())
+            p.drawText(rect, right, p.fontMetrics().elidedText(total, Qt.ElideRight, int(rect.width())))
         p.end()
 
 
@@ -109,8 +122,8 @@ class TrayPanel(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedWidth(364)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(21, 17, 21, 15)
-        layout.setSpacing(9)
+        layout.setContentsMargins(19, 14, 19, 16)
+        layout.setSpacing(7)
         head = row(5)
         mark = label('')
         pix = logo(84)
@@ -121,9 +134,11 @@ class TrayPanel(QWidget):
         head.addStretch()
         self.badge = Badge()
         self.badge.setFixedWidth(74)
+        self.badge.hide()
         head.addWidget(self.badge)
         head.addWidget(tool('expand', '打开主窗口', lambda: self.route(owner.expand, False)))
-        head.addWidget(tool('settings', '设置', lambda: self.route(owner.open_settings)))
+        self.more = tool('more', '更多操作', self.open_menu)
+        head.addWidget(self.more)
         layout.addLayout(head)
         self.lanes = [Lane(owner, i) for i in (0, 1)]
         for lane in self.lanes:
@@ -139,18 +154,24 @@ class TrayPanel(QWidget):
             b.clicked.connect(lambda checked=False, item=b: self.choose(item.profile))
             self.quick.addWidget(b, 1)
             self.picks.append(b)
-        self.themes = Segments(BLUE, ('浅色', '深色', '跟随系统'), 39)
-        self.themes.selected.connect(lambda i: self.theme(('light', 'dark', 'system')[i]))
-        self.modes = {k: self.themes.group.button(i) for i, k in enumerate(('light', 'dark', 'system'))}
-        layout.addWidget(self.themes)
-        foot = row(3)
-        for title, symbol, fn, length in [('迷你窗', 'monitor', owner.show_mini, 10),
-                                          ('找回悬浮窗', 'move', owner.recover_hud, 13),
-                                          ('退出', 'exit', owner.quit_app, 8)]:
-            b = Button(title, symbol, style='flat', height=36, accent=RED if title == '退出' else BLUE)
-            b.clicked.connect(lambda checked=False, action=fn: self.route(action, False))
-            foot.addWidget(b, length)
-        layout.addLayout(foot)
+        self.menu = QMenu(self)
+        self.menu.addAction('迷你窗', lambda: self.route(owner.show_mini, False))
+        self.menu.addAction('找回悬浮窗', lambda: self.route(owner.recover_hud, False))
+        self.menu.addSeparator()
+        themes = self.menu.addMenu('主题')
+        group = QActionGroup(themes)
+        self.modes = {}
+        for key, title in THEMES.items():
+            action = themes.addAction(title)
+            action.setCheckable(True)
+            group.addAction(action)
+            action.triggered.connect(lambda checked, name=key: self.theme(name))
+            self.modes[key] = action
+        self.menu.addAction('设置', lambda: self.route(owner.open_settings))
+        self.menu.addSeparator()
+        self.menu.addAction('退出', lambda: self.route(owner.quit_app, False))
+        self.menu.aboutToShow.connect(lambda: owner.set_menu(True))
+        self.menu.aboutToHide.connect(lambda: owner.set_menu(False))
         self.entry = animation(self, self._enter, 178)
         self.entry.setStartValue(0.)
         self.entry.setEndValue(1.)
@@ -170,12 +191,17 @@ class TrayPanel(QWidget):
             self.owner.show_window()
             self.owner.notify(str(exc), True)
 
+    def open_menu(self):
+        self.sync_theme()
+        anchor = QPoint(self.more.width()-self.menu.sizeHint().width(), self.more.height())
+        self.menu.popup(self.more.mapToGlobal(anchor))
+
     def theme(self, name):
         self.owner.set_appearance(theme=name)
-        self.sync_theme(True)
+        self.sync_theme()
 
-    def sync_theme(self, animate=False):
-        self.themes.select(tuple(self.modes).index(self.owner.options.get('theme', 'system')), animate)
+    def sync_theme(self):
+        self.modes[self.owner.options.get('theme', 'system')].setChecked(True)
 
     def refresh(self):
         e = self.engine
@@ -185,6 +211,7 @@ class TrayPanel(QWidget):
         if not self.isVisible():
             return
         self.badge.put(*self.owner.status.state)
+        self.badge.setVisible(self.badge.state[0] not in ('已关闭', '未绑定', '待命'))
         for lane in self.lanes:
             lane.refresh()
 
@@ -237,11 +264,12 @@ class TrayPanel(QWidget):
             super().keyPressEvent(e)
 
     def event(self, e):
-        if e.type() == QEvent.WindowDeactivate and self.isVisible():
+        if e.type() == QEvent.WindowDeactivate and self.isVisible() and not self.menu.isVisible():
             self.hide()
         return super().event(e)
 
     def hideEvent(self, e):
+        self.menu.hide()
         self.entry.stop()
         self.setWindowOpacity(1.)
         super().hideEvent(e)
@@ -261,5 +289,6 @@ class TrayPanel(QWidget):
             surface.end()
         p.drawPixmap(0, 0, self.bg)
         a, b = self.lanes
-        box(p, QRectF(29, a.y()+a.height()+4, self.width()-58, 1), .5, color(MUTED, 42))
+        mid = (a.y()+a.height()+b.y())/2
+        box(p, QRectF(24, mid, self.width()-48, 1), .5, color(MUTED, 35))
         p.end()

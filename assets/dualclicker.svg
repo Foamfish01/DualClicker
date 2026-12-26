@@ -1,35 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
   <title>DualClicker</title>
   <defs>
-    <linearGradient id="blue" x1="9" y1="1" x2="53" y2="63" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#2b72ff"/>
-      <stop offset=".4" stop-color="#1457eb"/>
-      <stop offset="1" stop-color="#00bcd9"/>
+    <linearGradient id="base" x1="9" y1="2" x2="41" y2="57" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#cfbcff"/>
+      <stop offset=".37" stop-color="#7d62c3"/>
+      <stop offset=".77" stop-color="#4c308e"/>
+      <stop offset="1" stop-color="#2f185c"/>
     </linearGradient>
-    <linearGradient id="echo" x1="12" y1="9" x2="44" y2="27" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#c1fffb"/>
-      <stop offset=".55" stop-color="#80ffec"/>
-      <stop offset="1" stop-color="#43eaff"/>
+    <radialGradient id="ambient" cx="60" cy="63" r="53" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f6c9ff" stop-opacity=".72"/>
+      <stop offset=".62" stop-color="#f6c9ff" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#f6c9ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" gradientUnits="userSpaceOnUse" x1="12" y1="12" x2="37" y2="37">
+      <stop stop-color="white" stop-opacity=".98"/>
+      <stop offset=".29" stop-color="white" stop-opacity="0.69"/>
+      <stop offset=".73" stop-color="#f9f4ff" stop-opacity="0.49"/>
+      <stop offset=".89" stop-color="#f9f4ff" stop-opacity="0.59"/>
+      <stop offset="1" stop-color="white" stop-opacity="0.86"/>
     </linearGradient>
-    <linearGradient id="ice" x1="23" y1="22" x2="44" y2="55" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#ffffff"/>
-      <stop offset=".56" stop-color="#f7fdff"/>
-      <stop offset="1" stop-color="#d6f4ff"/>
+    <linearGradient id="facet" gradientUnits="userSpaceOnUse" x1="23" y1="15" x2="14" y2="43">
+      <stop stop-color="white" stop-opacity=".91"/>
+      <stop offset=".32" stop-color="white" stop-opacity=".42"/>
+      <stop offset=".7" stop-color="white" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#f9f4ff" stop-opacity=".75"/>
     </linearGradient>
+    <linearGradient id="edge" x1="17" y1="16" x2="45" y2="49" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white"/>
+      <stop offset=".48" stop-color="#f9f4ff" stop-opacity=".39"/>
+      <stop offset=".78" stop-color="white"/>
+      <stop offset="1" stop-color="#f9f4ff" stop-opacity=".39"/>
+    </linearGradient>
+    <path id="tile" d="M32 1 C45.7 1 52.6 1 57.8 6.2 C63 11.4 63 18.3 63 32 S63 52.6 57.8 57.8 C52.6 63 45.7 63 32 63 S11.4 63 6.2 57.8 C1 52.6 1 45.7 1 32 S1 11.4 6.2 6.2 C11.4 1 18.3 1 32 1Z"/>
+    <path id="pointer" d="M15.8 13 Q12 11.7 13 15.8 L24.1 50.4 Q25.1 53.4 26.8 50.6 L34.6 36.7 Q35.3 35.3 36.7 34.6 L50.6 26.8 Q53.4 25.1 50.4 24.1 Z"/>
   </defs>
-  <path fill="url(#blue)" d="M32 1
-    C45.7 1 52.5 1 57.7 6.3 C63 11.5 63 18.3 63 32
-    C63 45.7 63 52.5 57.7 57.7 C52.5 63 45.7 63 32 63
-    C18.3 63 11.5 63 6.3 57.7 C1 52.5 1 45.7 1 32
-    C1 18.3 1 11.5 6.3 6.3 C11.5 1 18.3 1 32 1Z"/>
-  <g fill="none" stroke-linecap="round">
-    <path stroke="url(#echo)" stroke-width="4.15" d="M15.15 9 A21.25 21.25 0 0 1 45.4 22.7"/>
-    <path stroke="#acfff5" stroke-width="5.1" d="M14.55 35.9 A13 13 0 1 1 36.05 21.4"/>
-  </g>
-  <path fill="url(#ice)" d="M22.1 21.4
-    C20.5 20.7 19.35 21.5 19.62 23.15 L24.18 49.07
-    C24.47 50.83 25.92 51.15 27.08 49.87 L32.85 43.5 L41.55 55
-    C42.36 56.08 43.57 56.25 44.66 55.42 L50.54 50.98
-    Q52.18 49.72 50.83 48 L41.94 36.6 L50.86 34.92
-    C52.58 34.61 52.83 33.03 51.08 32.3Z"/>
+  <use fill="url(#base)" xlink:href="#tile"/>
+  <use fill="url(#ambient)" stroke="url(#edge)" stroke-opacity=".64" stroke-width=".7" xlink:href="#tile"/>
+  <use fill="#160d2f" opacity=".24" transform="translate(0 1.9)" xlink:href="#pointer"/>
+  <use fill="none" stroke="url(#facet)" stroke-width="2.15" xlink:href="#pointer"/>
+  <use fill="url(#glass)" stroke="url(#edge)" stroke-width="1.05" xlink:href="#pointer"/>
 </svg>

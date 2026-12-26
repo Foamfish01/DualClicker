@@ -201,7 +201,12 @@ def icon(p, name, x, y, size, ink, width=1.85):
     p.setBrush(Qt.NoBrush)
     for line in STROKES.get(name, ()):
         p.drawPolyline([QPointF(*point) for point in line])
-    if name == 'power':
+    if name == 'more':
+        p.setPen(Qt.NoPen)
+        p.setBrush(color(ink))
+        for cx in (5, 12, 19):
+            p.drawEllipse(QPointF(cx, 12), 1.65, 1.65)
+    elif name == 'power':
         p.drawArc(QRectF(3.5, 3.7, 17, 17), 128*16, 284*16)
     elif name == 'theme':
         p.drawEllipse(QRectF(3, 3, 18, 18))
@@ -238,14 +243,10 @@ def logo(size):
     if not svg.isValid():
         p = painter(pix)
         p.scale(size/64, size/64)
-        box(p, QRectF(1, 1, 62, 62), 15, color('#1466ee'))
-        p.setPen(QPen(color('#99fff4'), 4.5, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(QRectF(11, 15, 26, 26), 30*16, 188*16)
-        p.drawArc(QRectF(3, 7, 42, 42), 15*16, 100*16)
+        box(p, QRectF(1, 1, 62, 62), 16, color('#6246a8'))
         p.setBrush(color('white'))
         p.setPen(Qt.NoPen)
-        p.drawPolygon([QPointF(20, 21), QPointF(25, 51), QPointF(33, 44),
-                       QPointF(42, 56), QPointF(51, 49), QPointF(42, 37), QPointF(52, 34)])
+        p.drawPolygon([QPointF(12, 12), QPointF(25, 53), QPointF(35, 35), QPointF(53, 25)])
         p.end()
         return pix
     p = painter(pix)
@@ -832,7 +833,7 @@ class Stepper(QWidget):
         self.spin.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.spin.setStyleSheet('QDoubleSpinBox { background:transparent; border:0; color:'+tone(INK)+
                                 '; selection-background-color:'+accent+'; }')
-        self.spin.setFont(font(21, 600, True))
+        self.spin.setFont(font(28, 600, True))
         self.spin.setSizePolicy(QSizePolicy.Ignored, FIX)
         self.spin.valueChanged.connect(self.edited.emit)
         for side in (-1, 1):
@@ -860,7 +861,7 @@ class Spin(QDoubleSpinBox):
         super().resizeEvent(e)
         # Keep equal type sizes for both ends while leaving room for 99.99
         # and the editor's caret, even in the narrowest window.
-        for size in (21, 20, 19, 18, 17, 16):
+        for size in range(28, 15, -1):
             face = font(size, 600, True)
             if QFontMetrics(face).horizontalAdvance('99.99')+8 <= self.width():
                 break

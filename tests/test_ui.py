@@ -115,6 +115,7 @@ class WindowTests(unittest.TestCase):
         def check(title, action, badge):
             self.assertEqual(w.status.state, badge)
             self.assertEqual(w.quick.badge.state, badge)
+            self.assertFalse(w.status.isVisible() or w.quick.badge.isVisible())
             for window in (w, w.quick):
                 self.assertEqual(window.toggle.text(), title)
                 self.assertEqual(window.toggle.toolTip(), action)
@@ -180,6 +181,36 @@ class WindowTests(unittest.TestCase):
                 self.assertFalse(stop.isVisible())
                 self.assertIsNot(window.childAt(target), window.toggle)
                 self.assertTrue(w.engine.enabled)
+
+    def test_footer_keeps_actions_separate_and_reveals_edit_only_for_visible_hud(self):
+        w = self.win
+        for width in (396, 513, 514, 639, 640, 662, 748):
+            with self.subTest(width=width):
+                w.resize(width, 482)
+                self.app.processEvents()
+                self.assertFalse(w.hud_edit.isVisible())
+                start = w.switch.mapTo(w, w.switch.rect().center())
+                w.switch.click()
+                self.app.processEvents()
+                self.assertTrue(w.hud_edit.isVisible())
+                self.assertEqual(w.switch.mapTo(w, w.switch.rect().center()), start)
+                controls = (w.profiles, w.preview, w.toggle, w.master, w.hud_edit, w.switch)
+                end = -1
+                for button in controls:
+                    self.assertTrue(button.isVisible() and button.accessibleName())
+                    pos = button.mapTo(w, QPoint())
+                    self.assertGreater(pos.x(), end)
+                    end = pos.x()+button.width()-1
+                self.assertLess(end, w.width())
+                self.assertLessEqual(abs(w.toggle.mapTo(w, w.toggle.rect().center()).x()
+                                         -w.rect().center().x()), 1)
+                w.switch.click()
+        w.master.click()
+        self.assertEqual(w.engine.capture, 2)
+        w.dialog.reject()
+        w.show_mini()
+        self.assertTrue(w.toggle.isVisible())
+        self.assertFalse(any(b.isVisible() for b in controls if b != w.toggle))
 
     def test_hud_toggle_resize_and_lock(self):
         w = self.win
@@ -279,6 +310,77 @@ class WindowTests(unittest.TestCase):
         QTest.qWait(320)
         self.assertEqual(panel.segments._edges, (1., 1.))
         self.assertTrue(panel.segments.group.button(1).isChecked())
+
+    def test_fixed_editor_changes_both_bounds_and_slider_reopens_the_range(self):
+        w = self.win
+        w.resize(748, 432)
+        panel = w.panels[0]
+        panel.set_rates(8, 12)
+        panel.set_mode('fixed')
+        self.app.processEvents()
+        self.assertFalse(panel.high.isVisible() or panel.divider.isVisible())
+        self.assertEqual(panel.low.width(), panel.segments.width())
+        self.assertIn('固定速度', panel.low.spin.accessibleName())
+        spin = panel.low.spin
+        spin.setFocus()
+        spin.selectAll()
+        QTest.keyClicks(spin, '6.25')
+        QTest.keyClick(spin, Qt.Key_Return)
+        self.assertFalse(w.engine.blocked)
+        self.assertEqual(panel.ch.rates, (6.25, 6.25))
+        spin.stepUp()
+        self.assertEqual(panel.slider.values, (7.25, 7.25))
+        self.assertEqual(panel.high.spin.value(), 7.25)
+        slider = panel.slider
+        p = QPoint(round(slider.position(7.25, True)), 14)
+        dest = QPoint(round(slider.position(30, True)), 14)
+        QTest.mousePress(slider, Qt.LeftButton, pos=p)
+        QTest.mouseMove(slider, dest)
+        QTest.mouseRelease(slider, Qt.LeftButton, pos=dest)
+        self.app.processEvents()
+        self.assertEqual(panel.ch.rates[0], 7.25)
+        self.assertAlmostEqual(panel.ch.rates[1], 30, delta=.75)
+        self.assertEqual(panel.high.spin.value(), panel.ch.rates[1])
+        self.assertTrue(panel.high.isVisible() and panel.divider.isVisible())
+        self.assertIn('最低速度', panel.low.spin.accessibleName())
+        self.assertLessEqual(abs(panel.low.width()-panel.high.width()), 1)
+
+    def test_committing_equal_upper_bound_does_not_transfer_focus_to_slider(self):
+        w = self.win
+        w.resize(748, 432)
+        panel = w.panels[0]
+        panel.set_rates(8, 12)
+        spin = panel.high.spin
+        spin.setFocus()
+        spin.selectAll()
+        self.assertTrue(w.engine.blocked)
+        QTest.keyClicks(spin, '8')
+        QTest.keyClick(spin, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(panel.ch.rates, (8, 8))
+        self.assertFalse(panel.high.isVisible() or panel.slider.hasFocus())
+        self.assertFalse(w.engine.blocked)
+
+    def test_alternate_display_switches_editor_without_overwriting_local_rates(self):
+        w = self.win
+        w.resize(748, 432)
+        first, second = w.panels
+        second.set_rates(24, 42)
+        w.engine.configure_tasks([{}, {}], link_mode='alternate')
+        for bounds in ((7, 7), (7, 12), (18, 18)):
+            first.set_rates(*bounds)
+            w.refresh()
+            self.assertEqual(second.slider.values, bounds)
+            self.assertEqual((second.low.spin.value(), second.high.spin.value()), bounds)
+            self.assertEqual(second.high.isVisible(), bounds[0] != bounds[1])
+            self.assertFalse(second.low.isEnabled() or second.high.isEnabled())
+            self.assertEqual(second.mode.text(), '交替点击')
+            self.assertEqual(second.ch.rates, (24, 42))
+        w.engine.configure_tasks([{}, {}])
+        w.refresh()
+        self.assertTrue(second.high.isVisible() and second.high.isEnabled())
+        self.assertEqual(second.slider.values, (24, 42))
+        self.assertEqual((second.low.spin.value(), second.high.spin.value()), (24, 42))
 
     def test_preview_suspends_both_channels_until_a_fresh_press(self):
         w = self.win

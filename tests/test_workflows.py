@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QEvent, QPoint, QTimer
+from PySide6.QtCore import QEvent, QPoint, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -135,13 +135,57 @@ class WorkflowTests(unittest.TestCase):
     def test_quick_theme_changes_save_immediately(self):
         w = self.win
         w.quick.show_at(QPoint(180, 100))
-        for theme in ('dark', 'light'):
+        menu = w.quick.menu
+        picker = next(a for a in menu.actions() if a.text() == '主题')
+        for theme in ('dark', 'light', 'system'):
             with self.subTest(theme=theme):
-                w.quick.modes[theme].click()
-                self.assertEqual(glass.DARK, theme == 'dark')
+                w.quick.more.click()
+                menu.setActiveAction(picker)
+                QTest.keyClick(menu, Qt.Key_Right)
+                self.assertTrue(picker.menu().isVisible())
+                picker.menu().setActiveAction(w.quick.modes[theme])
+                QTest.keyClick(picker.menu(), Qt.Key_Return)
+                self.assertFalse(menu.isVisible() or self.engine.blocked)
+                self.assertTrue(w.quick.isVisible())
+                if theme != 'system':
+                    self.assertEqual(glass.DARK, theme == 'dark')
                 self.assertTrue(w.quick.modes[theme].isChecked())
+                self.assertEqual(sum(x.isChecked() for x in w.quick.modes.values()), 1)
                 self.assertEqual(read_json(self.prefs, {})['theme'], theme)
                 self.assertIsNone(w.dialog)
+
+    def test_tray_keeps_status_contextual_and_more_keyboard_accessible(self):
+        w = self.win
+        panel = w.quick
+        panel.show_at(QPoint(180, 100))
+        self.assertFalse(panel.badge.isVisible())
+        self.assertTrue(all(not lane.last[2] for lane in panel.lanes))
+        self.engine.bind(0, F6)
+        self.engine.configure_tasks([dict(delay_ms=60_000), {}])
+        w.refresh()
+        self.assertFalse(panel.badge.isVisible())
+        self.assertEqual(panel.lanes[0].last[1], 'F6')
+        panel.toggle.click()
+        self.assertFalse(panel.badge.isVisible())
+        self.engine.input(F6, True)
+        w.refresh()
+        self.assertTrue(panel.badge.isVisible())
+        self.assertEqual(panel.badge.state[0], '倒计时')
+        self.assertTrue(panel.lanes[0].last[2].endswith(' s 后开始'))
+        self.engine.input(F6, False)
+        w.refresh()
+        self.assertFalse(panel.badge.isVisible())
+        QTest.keyClick(panel.more, Qt.Key_Space)
+        self.assertTrue(panel.menu.isVisible())
+        self.assertTrue(self.engine.blocked)
+        self.assertEqual([a.text() for a in panel.menu.actions() if not a.isSeparator()],
+                         ['迷你窗', '找回悬浮窗', '主题', '设置', '退出'])
+        QTest.keyClick(panel.menu, Qt.Key_Escape)
+        self.assertFalse(panel.menu.isVisible())
+        self.assertFalse(self.engine.blocked)
+        self.assertTrue(panel.isVisible())
+        QTest.keyClick(panel, Qt.Key_Escape)
+        self.assertFalse(panel.isVisible())
 
     def test_mini_commits_and_saves_normal_window_geometry(self):
         w = self.win

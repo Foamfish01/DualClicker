@@ -203,6 +203,13 @@ class Counter(QWidget):
         p.end()
 
 
+class _RateEditor(Stepper):
+    """Keep focus visible without outlining every value at rest."""
+    def paintEvent(self, event):
+        if self.spin.hasFocus() or glass.SOLID or glass.QUALITY == 'flat':
+            super().paintEvent(event)
+
+
 class ChannelPanel(Panel):
     capture = Signal(int)
     command = Signal(int, str)
@@ -215,9 +222,10 @@ class ChannelPanel(Panel):
         self.i, self.engine, self.ch = i, engine, engine.channels[i]
         self.accent = ACCENTS[i]
         self.last = None
+        self._displayed_rates = None
         self._range = None
         stack = QVBoxLayout(self)
-        stack.setContentsMargins(24, 17, 24, 19)
+        stack.setContentsMargins(21, 14, 21, 14)
         stack.setSpacing(0)
         header = row(7)
         self.mouse = MouseIcon(self.ch, i)
@@ -228,11 +236,10 @@ class ChannelPanel(Panel):
         self.counter = Counter(self.ch, self.accent)
         header.addWidget(self.counter, 1)
         stack.addLayout(header)
-        stack.addSpacing(7)
+        stack.addSpacing(4)
         stack.addStretch(3)
         speeds = row(5)
-        speeds.addWidget(label('速度', 14, 500))
-        speeds.addWidget(label('CPS', 14, 500, MUTED, True))
+        speeds.addWidget(label('速度 CPS', 14, 500, MUTED))
         speeds.addStretch()
         self.mode = Button(style='mode', accent=self.accent, height=30, tip='选择节奏')
         self.mode.setFont(font(14, 500))
@@ -240,56 +247,82 @@ class ChannelPanel(Panel):
         self.mode.clicked.connect(self.choose_mode)
         speeds.addWidget(self.mode)
         stack.addLayout(speeds)
-        stack.addSpacing(4)
-        steps = row(6)
-        self.low = Stepper(self.accent, name+'最低速度')
-        self.high = Stepper(self.accent, name+'最高速度')
+        steps = row(5)
+        self.low = _RateEditor(self.accent, name+'最低速度')
+        self.high = _RateEditor(self.accent, name+'最高速度')
+        self.divider = QWidget()
+        self.divider.setFixedSize(1, 18)
+        self.divider.setStyleSheet('background: rgba(117,142,175,95)')
         steps.addWidget(self.low, 1)
-        steps.addSpacing(1)
+        steps.addWidget(self.divider)
         steps.addWidget(self.high, 1)
         stack.addLayout(steps)
-        self.low.edited.connect(lambda a: self.set_rates(a, max(a, self.ch.rates[1])))
+        self.low.edited.connect(self._edit_low)
         self.high.edited.connect(lambda b: self.set_rates(min(b, self.ch.rates[0]), b))
         self.slider = Range(BRIGHTS[i])
         self.slider.setAccessibleName(name+'速度范围')
         self.slider.edited.connect(self.set_rates)
-        stack.addSpacing(3)
         stack.addWidget(self.slider)
         stack.addSpacing(6)
         stack.addStretch(4)
         self.segments = Segments(self.accent)
+        self.segments.setAccessibleName(name+'点击键')
         self.segments.selected.connect(self.select_button)
-        self.bind = Button(style='bind', accent=self.accent, height=43, tip=name+'触发键')
+        stack.addWidget(self.segments)
+        stack.addSpacing(7)
+        stack.addStretch(2)
+        self.bind = Button(style='bind', accent=self.accent, height=40, tip=name+'触发键')
         self.bind.clicked.connect(lambda: self.capture.emit(self.i))
-        for text, w in [('点击键', self.segments), ('触发键', self.bind)]:
-            line = row(12)
-            caption = label(text, 14, 500)
-            if w is self.bind:
-                self.binding_label = caption
-            line.addWidget(caption)
-            line.addWidget(w, 1)
-            stack.addLayout(line)
-            if w is self.segments:
-                stack.addSpacing(7)
-                stack.addStretch(2)
+        line = row(12)
+        self.binding_label = label('触发键', 14, 500)
+        line.addWidget(self.binding_label, 1)
+        line.addWidget(self.bind, 2)
+        stack.addLayout(line)
         self.reload()
+
+    def _edit_low(self, value):
+        low, high = self.ch.rates
+        self.set_rates(value, value if low == high else max(value, high))
 
     def set_rates(self, a, b):
         if a == b and self.ch.rates[0] != self.ch.rates[1]:
             self._range = self.ch.rates
         changed = self.ch.rates != (a, b)
         self.ch.rates = a, b
+        self._show_rates()
+        if changed:
+            self.changed.emit()
+
+    def _show_rates(self):
+        # Alternate playback borrows the first lane's timing without changing
+        # the second lane's stored range or its last non-fixed setting.
+        follow = self.i == 1 and self.engine.link_mode == 'alternate'
+        a, b = self.engine.channels[0].rates if follow else self.ch.rates
+        shown = a, b, self.ch.mode, follow
+        if shown == self._displayed_rates:
+            return
+        self._displayed_rates = shown
+        fixed = a == b
+        if fixed != self.high.isHidden():
+            # Hiding a focused upper editor would tab into the slider and
+            # leave keyboard playback suspended after committing with Enter.
+            if fixed and (focus := self.high.focusWidget()) and focus.hasFocus():
+                focus.clearFocus()
+            self.divider.setVisible(not fixed)
+            self.high.setVisible(not fixed)
+            name = ('通道一', '通道二')[self.i] + ('固定速度' if fixed else '最低速度')
+            self.low.spin.setAccessibleName(name)
+            for button in self.low.findChildren(Button):
+                text = ('降低' if button.symbol == 'minus' else '提高') + name
+                button.setToolTip(text)
+                button.setAccessibleName(text)
         for spin, val in [(self.low.spin, a), (self.high.spin, b)]:
             spin.blockSignals(True)
             spin.setValue(val)
             spin.blockSignals(False)
         self.slider.values = a, b
-        self.slider.update()
-        self.mode.setText('固定速度' if a == b else
+        self.mode.setText('交替点击' if follow else '固定速度' if fixed else
                           ('平滑随机' if self.ch.mode == 'smooth' else '均匀随机'))
-
-        if changed:
-            self.changed.emit()
 
     def choose_mode(self):
         menu = QMenu(self)
@@ -369,12 +402,7 @@ class ChannelPanel(Panel):
         title = c.trigger['label'] if c.trigger else '点击绑定'
         if follow:
             self.bind.symbol, title = '', '跟随通道一'
-            self.mode.setText('交替点击')
-            self.slider.values = inherited
-            for stepper, value in zip((self.low, self.high), inherited):
-                stepper.spin.blockSignals(True)
-                stepper.spin.setValue(value)
-                stepper.spin.blockSignals(False)
+        self._show_rates()
         for control in (self.bind, self.low, self.high, self.slider):
             control.setEnabled(not follow)
         if self.bind.text() != title:
