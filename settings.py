@@ -17,7 +17,8 @@ _MAX_PROFILES = 500
 _ENGINE_FIELDS = {'master_trigger', 'channels', 'link_mode', 'shared_limit'}
 _PRIVATE = {'window', 'hud', 'pinned', 'favorite', 'last_used', 'target', 'target_app',
             'screen', 'screen_id', 'layout', 'path', 'window_title', 'app_path', 'history'}
-_CAPABILITIES = {'perRunLimits', 'sharedLimit', 'linkMode', 'smoothness', 'ramp', 'burst'}
+_CAPABILITIES = {'perRunLimits', 'sharedLimit', 'linkMode', 'smoothness', 'ramp', 'burst',
+                 'toggleTrigger', 'startDelay'}
 _KEY_NAMES = set(('backspace caps_lock delete down end enter home insert left num_lock page_down '
                   'page_up pause print_screen right scroll_lock space tab up menu media_play_pause '
                   'media_volume_mute media_volume_down media_volume_up media_previous media_next').split())
@@ -149,7 +150,8 @@ def _features(cfg):
         task = ch['task']
         if task.get('max_clicks') or task.get('max_ms'):
             enabled.add('perRunLimits')
-        for field, feature in (('ramp_ms', 'ramp'), ('burst', 'burst'), ('smoothness', 'smoothness')):
+        for field, feature in (('ramp_ms', 'ramp'), ('burst', 'burst'), ('smoothness', 'smoothness'),
+                               ('trigger_mode', 'toggleTrigger'), ('delay_ms', 'startDelay')):
             if task.get(field):
                 enabled.add(feature)
     return enabled

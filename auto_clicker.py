@@ -11,16 +11,17 @@ import targets
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QLineEdit,
-                               QComboBox, QMenu, QScrollArea, QSizePolicy, QTabBar,
+                               QComboBox, QMenu, QScrollArea, QSizePolicy,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 from click_engine import Engine
 from glass import (BLUE, CENTER, INK, MUTED, RED, TEAL, TEXT, Button, Range, backdrop,
                    font, label, logo, painter, row, tool)
-from panels import Badge, ChannelPanel, Hud
+from panels import Badge, ChannelPanel, Hud, LaneSelector
 from preview import Preview
 from profiles import Profiles
 from sheets import Sheet
 from tray_panel import TrayPanel
+from window_frame import WindowFrame
 from settings import (atomic_save, config_dir, engine_data, load_engine, load_profiles,
                       load_session, read_json, save_session)
 
@@ -136,6 +137,11 @@ class ClickerApp(QWidget):
             self.options_error = str(exc)
         appearance.apply(self.options)
         self.mini = self.menu_open = False
+        self.point = None
+        self._last_editor = None
+        self._layout_ready = self.resizing = self.short = False
+        self.settle = QTimer(self, singleShot=True)
+        self.settle.timeout.connect(self.settle_resize)
         self.normal_bounds = None
         self.profiles_error = self.current_profile = ''
         self.save_result = '本次尚未保存'
@@ -159,7 +165,7 @@ class ClickerApp(QWidget):
         self.hud.locked.connect(self.toggle_edit)
         self._build()
         area = QApplication.primaryScreen().availableGeometry()
-        self.full_minimum = (min(area.width(), 676), min(area.height(), 476))
+        self.full_minimum = (min(area.width(), 396), min(area.height(), 160))
         self.setMinimumSize(*self.full_minimum)
         self.resize(788, 510)
         self.resize(min(area.width(), self.width()), min(area.height(), self.height()))
@@ -185,6 +191,9 @@ class ClickerApp(QWidget):
         if profile:
             self.current_profile = profile['name']
             self._snapshot = {k: profile[k] for k in self._baseline}
+        self._layout_ready = True
+        self.reflow()
+        self.frame = WindowFrame(self)
         self.quick = TrayPanel(self)
         self.history_timer = QTimer(self, singleShot=True)
         self.history_timer.timeout.connect(self.checkpoint)
@@ -238,7 +247,8 @@ class ClickerApp(QWidget):
         head.addWidget(self.expand_button)
         head.addWidget(self.settings_button)
         head.addWidget(self.pin)
-        head.addWidget(tool('minus', '最小化', self.showMinimized))
+        self.min_btn = tool('minus', '最小化到任务栏', lambda: self.frame.minimize())
+        head.addWidget(self.min_btn)
         head.addWidget(tool('close', '隐藏到托盘', self.close, accent=RED))
         self.stack.addLayout(head)
         self.body = QScrollArea()
@@ -253,12 +263,7 @@ class ClickerApp(QWidget):
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 13, 0, 12)
         body.setSpacing(0)
-        self.lane_tabs = QTabBar()
-        self.lane_tabs.setDrawBase(False)
-        self.lane_tabs.setExpanding(True)
-        self.lane_tabs.setAccessibleName('编辑通道')
-        self.lane_tabs.addTab('通道一')
-        self.lane_tabs.addTab('通道二')
+        self.lane_tabs = LaneSelector()
         self.lane_tabs.hide()
         self.lane_tabs.currentChanged.connect(self.reflow)
         body.addWidget(self.lane_tabs)
@@ -284,9 +289,9 @@ class ClickerApp(QWidget):
         controls.addWidget(self.profiles)
         controls.addWidget(self.preview)
         controls.addStretch(1)
-        controls.addWidget(label('总开关', 14, 500))
-        self.master = Button(style='bind', height=39, tip='总开关键')
-        self.master.setMinimumWidth(108)
+        controls.addWidget(label('开关快捷键', 14, 500))
+        self.master = Button(style='bind', height=39, tip='切换热键监听，不会直接点击')
+        self.master.setMinimumWidth(88)
         self.master.setMaximumWidth(166)
         self.master.clicked.connect(lambda: self.capture(2))
         controls.addWidget(self.master, 2)
@@ -308,15 +313,33 @@ class ClickerApp(QWidget):
         self.second_row.addStretch()
         body.addLayout(self.second_row)
         self.narrow = False
+        self.compact_body = QWidget()
+        self.compact_body.hide()
+        compact = QVBoxLayout(self.compact_body)
+        compact.setContentsMargins(4, 6, 4, 6)
+        compact.setSpacing(5)
+        self.compact_lanes = []
+        for i, name in enumerate(('通道一', '通道二')):
+            line = row(8)
+            line.addWidget(label(name, 14, 600, INK))
+            pace = Button(style='flat', height=39, accent=glass.ACCENTS[i], tip=name+'任务设置')
+            pace.clicked.connect(lambda checked=False, n=i: self.open_settings(channel=n))
+            key = Button(style='bind', height=39, accent=glass.ACCENTS[i], tip=name+'触发键')
+            key.clicked.connect(lambda checked=False, n=i: self.capture(n))
+            line.addWidget(pace, 1)
+            line.addWidget(key, 1)
+            compact.addLayout(line)
+            self.compact_lanes.append((pace, key))
+        self.stack.addWidget(self.compact_body, 1)
         self.mini_summary = label('', 14, 500, TEXT)
         self.mini_summary.setAlignment(CENTER)
         self.mini_summary.hide()
         self.stack.addWidget(self.mini_summary)
         actions = row(12)
         actions.setContentsMargins(3, 0, 3, 0)
-        self.toggle = Button('启用双通道', 'power', 'main', 52)
-        self.toggle.clicked.connect(self.toggle_enabled)
-        self.stop = Button('全部停止', 'stop', 'stop', 52, tip='全部停止  Esc')
+        self.toggle = Button('绑定触发键', 'key', 'main', 52)
+        self.toggle.clicked.connect(self.primary_action)
+        self.stop = Button('停止点击', 'stop', 'stop', 52, tip='停止两路点击  Esc')
         self.stop.clicked.connect(self.stop_all)
         actions.addWidget(self.toggle, 3)
         actions.addWidget(self.stop, 2)
@@ -326,13 +349,42 @@ class ClickerApp(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, 'narrow'):
+        if getattr(self, '_layout_ready', False):
+            if self.isVisible() and not self.isMinimized():
+                self.resizing = True
+                self.settle.start(108)
             self.reflow()
 
+    def settle_resize(self):
+        self.resizing = False
+        for panel in self.panels:
+            panel._cache_key = None
+            panel.update()
+
     def reflow(self, *_):
-        if self.mini:
+        # The thresholds never constrain the native resize loop. Keep both
+        # channels alive while reusing the same editors at every window size.
+        if not self._layout_ready or self.isMinimized():
             return
-        compact = self.width() < 676
+        width, height = self.width(), self.height()
+        mini = height < (238 if self.mini else 224)
+        compact = width < (680 if self.narrow else 662)
+        short = not mini and height < (394 if self.short else 378)
+        if (mini, short) != (self.mini, self.short):
+            if mini:
+                self.normal_bounds = self._last_editor
+            self.mini, self.short = mini, short
+            self.body.setVisible(not mini and not short)
+            self.compact_body.setVisible(short)
+            self.expand_button.setVisible(mini or short)
+            self.mini_summary.setVisible(mini)
+            self.pin.setVisible(not (mini or short))
+            self.refresh()
+        self.wordmark.setVisible(width >= 462)
+        if mini or short:
+            return
+        if not self.isMaximized() and height >= 456:
+            self._last_editor = geometry_data(self)
         if compact != self.narrow:
             self.narrow = compact
             old, new = ((self.controls, self.second_row) if compact
@@ -340,15 +392,17 @@ class ClickerApp(QWidget):
             old.removeItem(self.hud_controls)
             new.addLayout(self.hud_controls)
             self.lane_tabs.setVisible(compact)
-        self.wordmark.setVisible(self.width() >= 462)
+            for panel in self.panels:
+                panel.title.setText(('左键', '右键', '中键')[glass.BUTTONS.index(panel.ch.button)]
+                                    if compact else ('通道一', '通道二')[panel.i])
         for i, panel in enumerate(self.panels):
             panel.setVisible(not compact or self.lane_tabs.currentIndex() == i)
 
     def install_monitor(self):
         if self.monitor:
             self.monitor.close()
-        change = self.foreground_changed if self.target or self.options.get('suggest') else None
-        self.monitor = targets.SafetyMonitor(self.safety_stop, change)
+        change = self.foreground_changed if self.target or self.point or self.options.get('suggest') else None
+        self.monitor = targets.SafetyMonitor(self.safety_stop, change, self.point_focus if self.point else None)
         self.register_monitor()
 
     def register_monitor(self):
@@ -359,7 +413,9 @@ class ClickerApp(QWidget):
         monitor = getattr(self, 'monitor', None)
         if monitor and not self.is_quitting:
             monitor.native_event(message)
-        return super().nativeEvent(event_type, message)
+        frame = getattr(self, 'frame', None)
+        result = frame.native_event(event_type, message) if frame else None
+        return result if result is not None else super().nativeEvent(event_type, message)
 
     def safety_stop(self, reason):
         with self.engine.lock:
@@ -378,17 +434,37 @@ class ClickerApp(QWidget):
         if self.monitor:
             self.install_monitor()
         self.engine.output_block_reason = (self.options_error or
+                                           ('定点已失效或鼠标已移开，已停止' if self.point else '') or
                                            ('目标应用已改变，已停止' if self.target else '指针在连点器内，已停止'))
 
     def can_output(self):
-        return not self.options_error and targets.allowed(self.target)
+        if self.options_error:
+            return False
+        point = self.point
+        if point is not None:
+            with self.engine.lock:
+                runs = tuple(c.run for c in self.engine.channels if c.run)
+            return point.allows(runs, self.target)
+        return targets.allowed(self.target)
 
     def check_target(self):
         if self.target or self.options.get('suggest'):
             self.foreground_changed(targets.foreground_path())
+        elif self.point and any(c.run for c in self.engine.channels):
+            self.point_focus(targets._win.foreground() if targets._win else None)
+
+    def point_focus(self, hwnd):
+        # Use the event's original HWND even if focus has already returned.
+        if not self.is_quitting and self.point and hwnd != self.point.target[0]:
+            self.engine.stop_all('前台已切换')
 
     def foreground_changed(self, active):
-        if not self.options.get('target') or self.is_quitting:
+        if self.is_quitting:
+            return
+        if self.point and any(c.run for c in self.engine.channels):
+            if not targets._win or targets._win.foreground() != self.point.target[0]:
+                self.engine.stop_all('前台已切换')
+        if not self.options.get('target'):
             return
         if targets.matches(active, self.options['target']):
             self.recent_target = monotonic()
@@ -534,28 +610,20 @@ class ClickerApp(QWidget):
 
     def show_mini(self):
         if not self.mini:
-            self.normal_bounds = geometry_data(self)
-            self.mini = True
             self.showNormal()
-            self.body.hide()
-            self.wordmark.show()
-            self.expand_button.show()
-            self.mini_summary.show()
-            self.pin.hide()
-            self.setMinimumSize(428, 164)
-            self.resize(460, 164)
-            self.refresh()
+            self._last_editor = geometry_data(self)
+            self.resize(464, 164)
+            self.reflow()
         self.show_window()
 
     def expand(self):
-        if self.mini:
-            self.mini = False
-            self.mini_summary.hide()
-            self.expand_button.hide()
-            self.pin.show()
-            self.body.show()
-            self.setMinimumSize(*self.full_minimum)
-            restore(self, self.normal_bounds)
+        if self.mini or self.short:
+            saved = self.normal_bounds if self.mini else self._last_editor
+            if saved and saved.get('h', 0) > 260:
+                restore(self, saved)
+            else:
+                area = self.screen().availableGeometry()
+                self.resize(min(788, area.width()), min(510, area.height()))
             self.reflow()
         self.show_window()
 
@@ -573,10 +641,23 @@ class ClickerApp(QWidget):
         self.tip.clear()
         self.tip.setToolTip('')
 
+    def has_trigger(self):
+        e = self.engine
+        return bool(e.channels[0].trigger or (e.link_mode != 'alternate' and e.channels[1].trigger))
+
+    def primary_action(self):
+        if not self.has_trigger():
+            if self.engine.enabled:
+                self.engine.toggle()
+            if self.quick.isVisible():
+                self.quick.hide()
+                self.show_window()
+            self.capture(self.lane_tabs.currentIndex() if self.narrow and self.engine.link_mode != 'alternate' else 0)
+            return
+        self.toggle_enabled()
+
     def toggle_enabled(self):
         self.engine.toggle()
-        if self.engine.enabled and not any(c.trigger for c in self.engine.channels):
-            self.notify('请先绑定触发键')
         self.refresh()
 
     def stop_all(self):
@@ -587,6 +668,7 @@ class ClickerApp(QWidget):
     def toggle_pin(self, checked):
         self.setWindowFlag(Qt.WindowStaysOnTopHint, checked)
         self.show()
+        self.frame.refresh()
         self.register_monitor()
         if self.hud.isVisible():
             self.hud.raise_()
@@ -644,15 +726,17 @@ class ClickerApp(QWidget):
             self.reload_profiles()
             self.popup(Profiles(self))
 
-    def open_settings(self, checked=False, *, channel=0, page=0):
+    def open_settings(self, checked=False, *, channel=None, page=None):
         if not self.dialog:
             from options import Options
             self.engine.suspend(True, '设置中')
             self.reload_profiles()
-            self.popup(Options(self, channel, page))
+            if page is None and channel is not None:
+                page = 0
+            self.popup(Options(self, channel or 0, page))
 
     def capture(self, target):
-        title = ['通道一触发键', '通道二触发键', '总开关键'][target]
+        title = ['通道一触发键', '通道二触发键', '开关快捷键'][target]
         dlg = Sheet(self, '绑定'+title)
         dlg.capturing = True
         prompt = label('请按下键盘键或鼠标键', 17, 500, BLUE)
@@ -689,6 +773,8 @@ class ClickerApp(QWidget):
 
     def clear_trigger(self, target):
         self.engine.bind(target, None)
+        if not self.has_trigger() and self.engine.enabled:
+            self.engine.toggle()
         self.dialog.accept()
 
     def current_config(self):
@@ -742,6 +828,8 @@ class ClickerApp(QWidget):
                 self.clear_notice()
         for panel in self.panels:
             panel.refresh()
+            if self.narrow:
+                panel.title.setText(glass.NAMES[glass.BUTTONS.index(panel.ch.button)])
         self.hud.refresh()
         name = self.engine.master['label'] if self.engine.master else '点击绑定'
         if self.master.text() != name:
@@ -749,29 +837,51 @@ class ClickerApp(QWidget):
         running = any(ch.run for ch in self.engine.channels)
         self.stop.setEnabled(running)
         enabled = self.engine.enabled
-        title = '停用双通道' if enabled else '启用双通道'
+        bound = self.has_trigger()
+        title = '绑定触发键' if not bound else '关闭热键' if enabled else '开启热键'
+        self.toggle.symbol = 'power' if bound else 'key'
         if self.toggle.text() != title:
             self.toggle.setText(title)
+        if self.short:
+            for i, (pace, key) in enumerate(self.compact_lanes):
+                ch = self.engine.channels[i]
+                follow = i == 1 and self.engine.link_mode == 'alternate'
+                low, high = self.engine.channels[0 if follow else i].rates
+                speed = f'{low:g}' if low == high else f'{low:g}–{high:g}'
+                pace.setText(speed + ' CPS')
+                key.setEnabled(not follow)
+                mode = '切换 ' if ch.task.get('trigger_mode') == 'toggle' else '按住 '
+                key.setText('跟随通道一' if follow else mode+ch.trigger['label'] if ch.trigger else '绑定触发键')
         if self.mini:
             self.mini_summary.setText('      '.join(
                 ('通道一  ', '通道二  ')[i] + ('交替' if i and self.engine.link_mode == 'alternate'
                                               else (ch.trigger or {}).get('label', '未绑定'))
                 for i, ch in enumerate(self.engine.channels)))
         if running:
-            self.status.put('运行中', TEAL)
-        elif enabled and self.engine.waiting_release and not self.engine.blocked:
+            active = [ch for ch in self.engine.channels if ch.run]
+            if all(ch.delaying for ch in active):
+                self.status.put('倒计时', BLUE)
+            elif all(ch.resting for ch in active):
+                self.status.put('休息中', BLUE)
+            else:
+                self.status.put('点击中', TEAL)
+        elif enabled and self.engine.blocked:
+            self.status.put('已暂停', '#896019')
+        elif not bound:
+            self.status.put('未绑定', MUTED)
+        elif enabled and self.engine.waiting_release:
             self.status.put('请松键', '#896019')
         elif enabled:
-            self.status.put('已暂停' if self.engine.blocked else '已启用',
-                            '#896019' if self.engine.blocked else BLUE)
+            self.status.put('待命', BLUE)
         else:
-            self.status.put('未启用', MUTED)
+            self.status.put('已关闭', MUTED)
 
         self.status.setToolTip(self.engine.pause_reason or self.status.state[0])
         if not self.message_timer.isActive():
             reason = self.engine.pause_reason if enabled else ''
             mode = {'exclusive': '互斥', 'alternate': '交替'}.get(self.engine.link_mode, '')
-            self.tip.setText(reason or mode)
+            summary = ' · '.join(x for x in (mode, '定点' if self.point else '') if x)
+            self.tip.setText(reason or summary)
         if self.tray:
             self.tray.setToolTip('DualClicker · '+self.status.state[0]+'\\n'+'  ·  '.join(
                 f'通道{i+1}  {ch.count:,} 次' for i, ch in enumerate(self.engine.channels)))
@@ -798,7 +908,7 @@ class ClickerApp(QWidget):
             self.quick.show_at()
 
     def show_window(self):
-        self.showNormal()
+        self.frame.restore()
         target = self.dialog or self
         target.raise_()
         target.activateWindow()

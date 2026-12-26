@@ -5,7 +5,9 @@ import unittest
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from click_engine import Engine
@@ -18,6 +20,9 @@ class HudTests(unittest.TestCase):
     def setUpClass(cls):
         cls.own = QApplication.instance() is None
         cls.app = QApplication.instance() or QApplication(['hud-test'])
+        if cls.own and os.name == 'nt':
+            for file in ('msyh.ttc', 'msyhbd.ttc'):
+                QFontDatabase.addApplicationFont('C:/Windows/Fonts/'+file)
 
     @classmethod
     def tearDownClass(cls):
@@ -45,6 +50,143 @@ class HudTests(unittest.TestCase):
                     self.assertEqual(_layout(r, area), record)
             self.assertTrue(QRect(0, 0, 200, 49).contains(
                 _geometry(record, QRect(0, 0, 200, 49))))
+
+    def test_compact_default_and_conservative_legacy_migration(self):
+        h = self.hud
+        self.assertEqual((h.size(), h.density), (QSize(246, 40), 'compact'))
+        key = h.preferences()['screen']
+        old = dict(anchor='tr', dx=28, dy=28, w=378, h=56)
+        saved = dict(screen=key, density='dual', layouts={key: old})
+        h.apply_preferences(saved)
+        self.assertEqual((h.size(), h.density), (QSize(246, 40), 'compact'))
+        self.assertEqual(saved['layouts'][key]['w'], 378)
+        self.assertEqual(h.preferences()['layouts'][key], dict(old, w=246, h=40))
+        area = h.target_screen().availableGeometry()
+        for record in (dict(old, dx=30), dict(old, anchor='tl'), dict(old, h=55)):
+            h.apply_preferences(dict(saved, layouts={key: record}))
+            self.assertEqual(h.geometry(), _geometry(record, area))
+            self.assertEqual(h.density, 'dual')
+        h.apply_preferences(dict(saved, layout_version=2))
+        self.assertEqual(h.geometry(), _geometry(old, area))
+        at_default = _layout(h.geometry(), area) == old
+        h.apply_preferences(None)
+        if at_default:
+            self.assertEqual((h.size(), h.density), (QSize(246, 40), 'compact'))
+        else:
+            self.assertEqual(h.geometry(), _geometry(old, area))
+
+    def test_drag_resize_changes_density_without_settings(self):
+        h = self.hud
+        self.left.trigger = dict(kind='key', key='f6')
+        h.edit(True)
+        h.recover()
+        before = h.geometry()
+        center = h.rect().center()
+        QTest.mousePress(h, Qt.LeftButton, pos=center)
+        QTest.mouseMove(h, center+QPoint(15, 19))
+        QTest.mouseRelease(h, Qt.LeftButton, pos=center)
+        self.assertEqual(h.geometry(), before.translated(15, 19))
+        h.place('tl', 8)
+        for width, preset in ((184, 'single'), (378, 'dual'), (246, 'compact')):
+            left = h.x()
+            grab = QPoint(h.width()-12, h.height()-12)
+            QTest.mousePress(h, Qt.LeftButton, pos=grab)
+            QTest.mouseMove(h, QPoint(width-12, grab.y()))
+            QTest.mouseRelease(h, Qt.LeftButton, pos=QPoint(width-12, grab.y()))
+            self.assertEqual((h.x(), h.width(), h.density), (left, width, preset))
+            self.assertEqual(_visible_lanes(h.previous[1], h.density),
+                             [0] if preset == 'single' else [0, 1])
+        h.place('tr', 8)
+        right = h.geometry().right()
+        grab = QPoint(12, h.height()-12)
+        QTest.mousePress(h, Qt.LeftButton, pos=grab)
+        QTest.mouseMove(h, grab-QPoint(104, 0))
+        QTest.mouseRelease(h, Qt.LeftButton, pos=grab)
+        self.assertEqual((h.geometry().right(), h.width(), h.density), (right, 350, 'dual'))
+        h.locked.connect(lambda: h.edit(False))
+        QTest.mouseDClick(h, Qt.LeftButton, pos=h.rect().center())
+        self.assertFalse(h.editing)
+        self.assertTrue(h.windowFlags() & Qt.WindowTransparentForInput)
+        self.assertIsNone(h.drag)
+
+    def test_disabled_ready_delay_rest_and_pause_have_distinct_labels(self):
+        h, e, a, b = self.hud, self.engine, self.left, self.right
+
+        def caption():
+            h.refresh()
+            return h.previous[2]
+
+        e.enabled = False
+        self.assertEqual(caption(), '未绑定')
+        b.trigger = dict(kind='key', key='f7')
+        self.assertEqual(caption(), '已关闭')
+        e.enabled = True
+        self.assertEqual(caption(), '待命')
+        self.assertEqual(h.previous[1][1].key, 'F7')
+        e.link_mode = 'alternate'
+        self.assertEqual(caption(), '未绑定')
+        a.trigger = dict(kind='mouse', button='x1', label='鼠标侧键1')
+        self.assertEqual(caption(), '待命')
+        self.assertEqual([lane.key for lane in h.previous[1]], ['侧键1', '侧键1'])
+        e.link_mode = 'independent'
+        a.task = dict(max_ms=6000)
+        a.delaying, a.run = True, object()
+        self.assertEqual(caption(), '倒计时')
+        self.assertFalse(h.previous[1][0].remaining)
+        b.run = object()
+        self.assertEqual(caption(), '点击中')
+        b.run = None
+        a.delaying, a.resting = False, True
+        self.assertEqual(caption(), '休息中')
+        a.resting = False
+        self.assertEqual(caption(), '点击中')
+        a.run = None
+        e.blocked, e.pause_reason = True, '设置中'
+        self.assertEqual(caption(), '已暂停')
+        self.assertIn('设置中', h.accessibleName())
+        e.pause_reason = '调速中'
+        h.resize(378, 56)
+        self.assertEqual(caption(), '已暂停')
+        self.assertIn('调速中', h.accessibleName())
+        self.assertFalse(h.grab().isNull())
+
+    def test_show_fade_respects_reduced_motion_and_does_not_replay_on_edit(self):
+        h = self.hud
+        h.hide()
+        h._entrance.setDuration(164)
+        with patch('glass.SOLID', False):
+            h.show()
+            self.assertLess(h._revealed, 1.)
+            h._entrance.setCurrentTime(164)
+            self.assertEqual(h._revealed, 1.)
+            for editing in (True, False):
+                h.edit(editing)
+                self.assertEqual(h._revealed, 1.)
+            h.hide()
+            h._entrance.setDuration(0)
+            h.show()
+            self.assertEqual(h._revealed, 1.)
+
+    def test_edge_snap_and_hover_light_settle(self):
+        h = self.hud
+        self.assertEqual(h._snap_axis(5, 0, 250), 0)
+        self.assertEqual(h._snap_axis(245, 0, 250), 250)
+        self.assertEqual(h._snap_axis(30, 0, 250), 30)
+        steps = [h._snap_axis(x, 0, 250) for x in range(25)]
+        self.assertEqual(steps, sorted(steps))
+        self.assertLessEqual(max(b-a for a, b in zip(steps, steps[1:])), 3)
+        h.edit(True)
+        h._transition.setDuration(190)
+        with patch('glass.SOLID', False), patch('glass.QUALITY', 'fine'):
+            QTest.mouseMove(h, QPoint(h.width()-6, h.height()//2))
+            self.assertTrue(h._follow.isActive())
+            for _ in range(30):
+                h._track_light()
+            self.assertFalse(h._follow.isActive())
+            self.assertEqual(h._glint, h._aim)
+            h._transition.setDuration(0)
+            QTest.mouseMove(h, QPoint(6, h.height()//2))
+            self.assertFalse(h._follow.isActive())
 
     def test_preferences_preserve_layout_and_isolate_disconnected_display(self):
         h = self.hud
@@ -120,7 +262,7 @@ class HudTests(unittest.TestCase):
         e.held.clear()
         e.blocked, e.pause_reason = True, '正在预演'
         h.refresh()
-        self.assertEqual(h.previous[2], '预演')
+        self.assertEqual(h.previous[2], '预演中')
         e.blocked = False
         for reason, mode in [('时间到限', 'done'), ('窗口保护', 'guard'), ('输出失败', 'error')]:
             self.left.stop_reason = reason
@@ -155,7 +297,8 @@ class HudTests(unittest.TestCase):
         self.assertEqual((h.margin, h.shade, h.idle_fade), (11, 84, True))
         self.assertFalse(h.isVisible())
         options.reset.click()
-        self.assertEqual((h.density, h.shade, h.idle_fade), ('dual', 89, False))
+        self.assertEqual((h.density, h.shade, h.idle_fade), ('compact', 89, False))
+        self.assertEqual(h.size(), QSize(246, 40))
 
     def test_solid_and_reduced_quality_skip_refraction(self):
         h = self.hud

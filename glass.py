@@ -179,6 +179,10 @@ def backdrop(p, r):
 
 # 24-unit stroke icons, sharing the same cap, join and optical size.
 STROKES = {
+    'back': [[(15, 5), (8, 12), (15, 19)]],
+    'next': [[(9, 5), (16, 12), (9, 19)]],
+    'shield': [[(12, 2), (20, 5), (20, 12), (18, 17), (12, 22), (6, 17), (4, 12), (4, 5), (12, 2)],
+               [(8, 11), (11, 14), (16, 9)]],
     'exit': [[(11, 4), (5, 4), (5, 20), (11, 20)], [(10, 12), (21, 12)],
              [(17, 8), (21, 12), (17, 16)]],
     'settings': [[(3, 7), (7, 7)], [(13, 7), (21, 7)], [(3, 17), (11, 17)], [(17, 17), (21, 17)],
@@ -221,6 +225,10 @@ def icon(p, name, x, y, size, ink, width=1.85):
         p.drawPolyline([QPointF(*point) for point in line])
     if name == 'power':
         p.drawArc(QRectF(3.5, 3.7, 17, 17), 128*16, 284*16)
+    elif name == 'theme':
+        p.drawEllipse(QRectF(3, 3, 18, 18))
+        p.setBrush(color(ink))
+        p.drawPie(QRectF(3, 3, 18, 18), 90*16, -180*16)
     elif name == 'stop':
         box(p, QRectF(4, 4, 16, 16), 4, color(ink))
     elif name == 'monitor':
@@ -359,7 +367,8 @@ class Panel(QWidget):
             p = painter(self._surface)
             for i in (3, 2, 1):
                 box(p, r.adjusted(-i, 1, i, 1.5+i), 21+i, color('#355a87', 5))
-            if QUALITY == 'fine' and not SOLID and bg and not bg.isNull():
+            if (QUALITY == 'fine' and not SOLID and bg and not bg.isNull()
+                    and not getattr(self.window(), 'resizing', False)):
                 _surface(p, bg, origin, r, 21)
             tint(p, r, 21, .99)
             p.end()

@@ -77,6 +77,7 @@ class _Hold(Deadline):
     """Each trigger press owns its cancellation handles, schedule and output order."""
     def __init__(self, task, owner, alternate, group):
         self.clock = TaskClock(task, time.perf_counter())
+        self.toggle = task.get('trigger_mode') == 'toggle'
         self.order = (0, 1) if alternate else (owner,)
         self.group = group
         super().__init__()
@@ -96,6 +97,7 @@ class Channel:
     stop_reason: str = ''
     started_at: float = 0.
     resting: bool = False
+    delaying: bool = False
 
 
 def identity(trigger):
@@ -169,7 +171,7 @@ class Engine:
                 continue
             if run:
                 lane.run = lane.cps = None
-                lane.resting = False
+                lane.resting = lane.delaying = False
                 lane.stop_reason = reason
             # A stale key-up must not cancel a new hold after rebinding.
             for token, index in self.held.items():
@@ -255,7 +257,9 @@ class Engine:
                 owner = self.held.pop(token, None)
                 self._participants.discard(token)
                 if owner in (0, 1):
-                    self._stop(self.channels[owner], '已松开')
+                    lane = self.channels[owner]
+                    if lane.run and not lane.run.toggle:
+                        self._stop(lane, '已松开')
                 return
             if key == ('key', 'esc'):
                 if self.capture is not None:
@@ -293,7 +297,11 @@ class Engine:
                 # table without delivering the corresponding key-up events.
                 self._participants.intersection_update(self.held)
                 self.held[token] = -1
-                if self.enabled and not ch.run and not (self.link_mode == 'alternate' and i == 1):
+                if not self.enabled or (self.link_mode == 'alternate' and i == 1):
+                    return
+                if ch.run and ch.run.toggle:
+                    self._stop(ch)
+                elif not ch.run:
                     self._start(i, token)
                 break
 
@@ -302,9 +310,9 @@ class Engine:
         if self._output_conflict(i, ch.trigger):
             self.events.put(('error', '触发键与点击键冲突，请重新绑定'))
             return
-        # One shared quota spans all overlapping presses, including an exhausted
-        # key held down during a release/repress of its peer.
-        if not self._participants:
+        # A toggle can outlive its physical key. Preserve the shared budget as
+        # long as a lane is active or a participating key is still held.
+        if not self._participants and not any(lane.run for lane in self.channels):
             self.shared_count = 0
             self._group += 1
         self._participants.add(token)
@@ -323,6 +331,7 @@ class Engine:
             lane.started_at = run.clock.start
             lane.stop_reason = ''
             lane.resting = False
+            lane.delaying = run.clock.delaying
         thread = threading.Thread(target=self._loop, args=(ch, run), daemon=True)
         self._threads.add(thread)
         try:
@@ -355,6 +364,14 @@ class Engine:
                 return
             clock = run.clock
             at = time.perf_counter()
+            # With a countdown the initial wait (including scheduler latency)
+            # consumes none of the task. Preserve the fail-closed check for an
+            # immediate press whose target lookup outlasted its time budget.
+            if not clock.count and (clock.delaying or at < clock.cutoff):
+                clock.begin(at)
+                for j in run.order:
+                    self.channels[j].started_at = at
+                    self.channels[j].delaying = False
             reason = clock.reason(at)
             if reason:
                 self._stop(ch, reason)
@@ -406,7 +423,7 @@ class Engine:
                 now = time.perf_counter()
                 if now < wake:
                     continue
-                if now >= clock.cutoff:
+                if not clock.delaying and now >= clock.cutoff:
                     with self.lock:
                         if ch.run is run:
                             self._stop(ch, '时间到限')

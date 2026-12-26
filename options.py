@@ -5,14 +5,15 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGridLayout, QScrollArea,
-                               QSizePolicy, QSpinBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 import appearance
-from glass import BLUE, INK, MUTED, RED, Button, box, color, font, label, linear, painter, row
+from glass import BLUE, INK, MUTED, RED, Button, box, color, font, icon, label, linear, painter, row, tool
 from hud_options import HudOptions
 from profiles import profile_summary
 from settings import (backup_path, engine_data, preview_backup, restore_backup,
                       validate_config)
-from sheets import Sheet
+from sheets import PageStack, Sheet
+from point import pick
 from timing import TASK_BOUNDS, MAX_COUNT
 
 LINKS = {'independent': '各自触发', 'exclusive': '后按优先', 'alternate': '交替点击'}
@@ -61,80 +62,149 @@ def form():
     return result
 
 
+class Category(Button):
+    def __init__(self, text, symbol, on_click):
+        super().__init__(text, symbol, style='flat', height=54)
+        self.detail = ''
+        self.clicked.connect(on_click)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        amount = 22*self.level + 19*self.pressure
+        box(p, r, 12, color(BLUE, amount),
+            color(BLUE, 154) if self.hasFocus() and self.keyboard_focus else None)
+        y = r.center().y()
+        icon(p, self.symbol, 19, y, 21, BLUE)
+        p.setPen(color(INK))
+        p.setFont(font(15))
+        p.drawText(r.adjusted(41, 0, -36, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.setPen(color(MUTED))
+        p.setFont(font(14))
+        text = p.fontMetrics().elidedText(self.detail, Qt.ElideMiddle, max(0, self.width()-176))
+        p.drawText(r.adjusted(130, 0, -36, 0), Qt.AlignVCenter | Qt.AlignRight, text)
+        icon(p, 'next', self.width()-18+2*self.level, y, 15, MUTED)
+        p.end()
+
+
 class Tasks(QWidget):
-    def __init__(self, engine, channel, narrow=False):
+    def __init__(self, owner, channel, narrow=False):
         super().__init__()
+        engine = owner.engine
+        self.point = owner.point
         stack = column(self)
-        top = row(12)
+        stack.setSpacing(6)
+        self.channel = combo({0:'通道一', 1:'通道二'}, channel, '设置通道')
         self.link = combo(LINKS, engine.link_mode, '两路配合')
         self.shared = number('合计上限', engine.shared_limit, MAX_COUNT)
-        for name, field in [('两路配合', self.link), ('合计上限', self.shared)]:
-            if narrow and field is self.shared:
-                stack.addLayout(top)
-                top = row(12)
-            top.addWidget(label(name))
-            top.addWidget(field, 1)
+        top = row(10)
+        top.addWidget(self.channel, 2)
+        top.addStretch()
+        top.addWidget(label('两路配合'))
+        top.addWidget(self.link, 3)
         stack.addLayout(top)
-        self.channel = combo({0: '通道一', 1: '通道二'}, channel, '设置通道')
-        self.hint = label('', 14, 400, MUTED)
+        self.hint = label('通道一控制触发和节奏，两路轮流点击。', 14, 400, MUTED)
         self.hint.setWordWrap(True)
-        line = row(14)
-        line.addWidget(self.channel)
-        line.addWidget(self.hint, 1)
-        stack.addLayout(line)
+        stack.addWidget(self.hint)
         self.pages = QStackedWidget()
         self.fields = []
+        self.advanced = []
         for lane in engine.channels:
             fields = {}
             page = QWidget()
-            layout = QGridLayout(page)
+            layout = QVBoxLayout(page)
             layout.setContentsMargins(0, 0, 0, 0)
-            layout.setHorizontalSpacing(14)
-            layout.setVerticalSpacing(9)
-            for i, (key, title, empty) in enumerate([
-                    ('max_clicks', '最多点击', '不限'), ('max_ms', '最长时长', '不限'),
+            layout.setSpacing(9)
+            primary, extra = form(), form()
+            primary.setSpacing(8)
+            extra.setSpacing(10)
+            for key, title, empty in [
+                    ('trigger_mode', '触发方式', ''), ('delay_ms', '启动延时', '立即'),
+                    ('max_clicks', '点击次数', '不限'), ('max_ms', '运行时长', '不限'),
                     ('smoothness', '相邻波动', ''), ('ramp_ms', '渐入时长', '关闭'),
                     ('burst', '每轮次数', '关闭'), ('rounds', '轮数', '默认 1 轮'),
-                    ('rest_ms', '轮间休息', '关闭')]):
-                if key == 'smoothness':
+                    ('rest_ms', '轮间休息', '关闭')]:
+                if key == 'trigger_mode':
+                    field = combo({'hold':'按住运行，松开停止', 'toggle':'按一次开始，再按停止'},
+                                  lane.task.get(key, 'hold'), title)
+                elif key == 'smoothness':
                     field = combo({'slow': '较小', 'normal': '适中', 'fast': '较大'},
                                   lane.task.get(key, 'normal'), title)
                     field.setToolTip('仅平滑随机生效')
                 else:
                     field = number(title, lane.task.get(key, 0), TASK_BOUNDS[key], empty, key.endswith('_ms'))
                 fields[key] = field
-                y, x = (i, 0) if narrow else (i//2, i%2*2)
-                layout.addWidget(label(title), y, x)
-                layout.addWidget(field, y, x+1)
+                (primary if len(fields) <= 4 else extra).addRow(label(title), field)
+            layout.addLayout(primary)
+            disclosure = Button('更多节奏选项', 'down', 'flat', 34)
+            disclosure.setCheckable(True)
+            layout.addWidget(disclosure)
+            detail = QWidget()
+            detail.setLayout(extra)
+            detail.hide()
+            disclosure.toggled.connect(detail.setVisible)
+            disclosure.toggled.connect(lambda opened, b=disclosure: b.setText('收起节奏选项' if opened else '更多节奏选项'))
+            self.advanced.append(disclosure)
+            layout.addWidget(detail)
             reset = Button('重置本路任务', height=35)
             reset.clicked.connect(lambda checked=False, f=fields: self.reset(f))
-            layout.addWidget(reset, 7 if narrow else 3, 0 if narrow else 2, 1, 2)
-            layout.setColumnStretch(1, 1)
-            if not narrow:
-                layout.setColumnStretch(3, 1)
+            extra.addRow(reset)
+            if any(k in lane.task for k in list(fields)[4:]):
+                disclosure.setChecked(True)
             self.fields.append(fields)
             self.pages.addWidget(page)
         self.channel.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.pages.setCurrentIndex(channel)
         stack.addWidget(self.pages)
+        common = form()
+        common.setSpacing(8)
+        common.addRow(label('合计上限'), self.shared)
+        pick_row = row(6)
+        self.location = Button(symbol='move', style='bind', height=36)
+        self.location.clicked.connect(self.choose_point)
+        pick_row.addWidget(self.location, 1)
+        self.clear = tool('close', '恢复跟随鼠标', lambda: self.set_point(None))
+        pick_row.addWidget(self.clear)
+        self.set_point(self.point)
+        common.addRow(label('点击位置'), pick_row)
+        stack.addLayout(common)
+        self.protection = label('定点仅本次有效。先将鼠标移入目标窗口，触发后移开即停。', 14, 400, MUTED)
+        self.protection.setVisible(bool(self.point))
+        self.protection.setWordWrap(True)
+        stack.addWidget(self.protection)
         stack.addStretch()
         self.link.currentIndexChanged.connect(self.link_changed)
         self.link_changed()
 
+    def set_point(self, point):
+        self.point = point
+        self.location.setText(f'定点   {point.xy[0]}, {point.xy[1]}' if point else '跟随鼠标')
+        self.location.setToolTip('点击选择屏幕位置，按 Esc 取消')
+        self.clear.setVisible(point is not None)
+        if hasattr(self, 'protection'):
+            self.protection.setVisible(bool(point))
+
+    def choose_point(self):
+        try:
+            chosen = pick(self.window())
+            if chosen:
+                self.set_point(chosen)
+                self.window().error.hide()
+        except (OSError, ValueError) as exc:
+            self.window().fail(str(exc))
+
     def link_changed(self):
-        mode = self.link.currentData()
-        self.channel.setEnabled(mode != 'alternate')
-        if mode == 'alternate':
+        alternate = self.link.currentData() == 'alternate'
+        self.channel.setEnabled(not alternate)
+        if alternate:
             self.channel.setCurrentIndex(0)
-        self.hint.setText({'alternate': '通道一控制触发和节奏，两路轮流点击。',
-                           'exclusive': '按下另一路时，当前任务停止。',
-                           'independent': '按住运行，次数和时长以先到者为准。'}[mode])
+        self.hint.setVisible(alternate)
 
     @staticmethod
     def reset(fields):
         for key, widget in fields.items():
-            if key == 'smoothness':
-                widget.setCurrentIndex(1)
+            if isinstance(widget, QComboBox):
+                widget.setCurrentIndex(1 if key == 'smoothness' else 0)
             else:
                 widget.setValue(0)
 
@@ -143,7 +213,7 @@ class Tasks(QWidget):
         for fields in self.fields:
             task = {}
             for key, widget in fields.items():
-                if key == 'smoothness':
+                if isinstance(widget, QComboBox):
                     task[key] = widget.currentData()
                 else:
                     task[key] = round(widget.value() * (1000 if key.endswith('_ms') else 1))
@@ -194,30 +264,41 @@ class ThemeSample(Button):
 
 
 class Options(Sheet):
-    def __init__(self, owner, channel=0, page=0):
-        super().__init__(owner, '设置', min(544, owner.screen().availableGeometry().width()))
+    HOME = 5
+
+    def __init__(self, owner, channel=0, page=None):
+        super().__init__(owner, '设置', min(500, owner.screen().availableGeometry().width()))
         self.owner = owner
-        self.setFixedHeight(min(510, owner.screen().availableGeometry().height()))
+        self.setFixedHeight(min(492, owner.screen().availableGeometry().height()))
         self.stack.setContentsMargins(24, 16, 24, 20)
         self.stack.setSpacing(11)
         self.previous = deepcopy(owner.options)
         self.previous_hud = deepcopy(owner.hud.preferences())
-        self.tabs = QTabBar()
-        self.tabs.setDrawBase(False)
-        self.tabs.setExpanding(True)
-        self.tabs.setAccessibleName('设置分类')
-        self.stack.addWidget(self.tabs)
-        self.pages = QStackedWidget()
+        self.previous_point = owner.point
+        self.back = tool('back', '返回设置', lambda: self.pages.setCurrentIndex(self.HOME))
+        self.heading.insertWidget(0, self.back)
+        self.pages = PageStack()
         self.stack.addWidget(self.pages, 1)
-        self.tasks = Tasks(owner.engine, channel, self.width() < 512)
-        self.add('任务', self.tasks)
-        self.add('外观', self.appearance_page())
-        self.add('悬浮窗', HudOptions(owner.hud))
-        self.add('应用', self.application_page())
+        self.tasks = Tasks(owner, channel, self.width() < 512)
+        self.add(self.tasks)
+        self.add(self.appearance_page())
+        self.hud_options = HudOptions(owner.hud)
+        self.add(self.hud_options)
+        self.add(self.application_page())
         from diagnostics import Diagnostics
-        self.add('诊断', Diagnostics(owner))
-        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
-        self.tabs.setCurrentIndex(page)
+        self.add(Diagnostics(owner))
+        menu = QWidget()
+        group = column(menu)
+        group.setSpacing(4)
+        self.entries = []
+        for index, (name, symbol) in enumerate([('连点任务', 'mouse'), ('外观', 'theme'),
+                                                 ('悬浮窗', 'monitor'), ('应用保护', 'shield'),
+                                                 ('诊断与统计', 'wave')]):
+            entry = Category(name, symbol, lambda checked=False, i=index: self.pages.setCurrentIndex(i))
+            group.addWidget(entry)
+            self.entries.append(entry)
+        group.addStretch()
+        self.add(menu)
         self.error = label('', 14, 500, RED)
         self.error.setWordWrap(True)
         self.error.hide()
@@ -227,19 +308,37 @@ class Options(Sheet):
         self.mini.clicked.connect(self.minimize)
         foot.addWidget(self.mini)
         foot.addStretch()
-        done = Button('完成', 'check', 'main', 42)
-        done.setFixedWidth(130)
-        done.clicked.connect(self.commit)
-        foot.addWidget(done)
+        self.apply_button = Button('完成', 'check', 'main', 42)
+        self.apply_button.setFixedWidth(118)
+        self.apply_button.clicked.connect(self.commit)
+        foot.addWidget(self.apply_button)
         self.stack.addLayout(foot)
+        self.pages.currentChanged.connect(self.navigated)
+        self.pages.setCurrentIndex(self.HOME if page is None else page)
+        self.navigated(self.pages.currentIndex())
         self.rejected.connect(self.rollback)
 
-    def add(self, name, widget):
+    def navigated(self, page):
+        home = page == self.HOME
+        self.title.setText('设置' if home else self.entries[page].text())
+        self.setWindowTitle(self.title.text())
+        self.back.setVisible(not home)
+        self.mini.setVisible(home and not self.owner.mini)
+        self.error.hide()
+        if home:
+            summaries = [self.tasks.link.currentText(), self.theme.currentText(),
+                         self.hud_options.density.currentText(),
+                         '已限制' if self.restrict.isChecked() else '未限制', '']
+            for entry, value in zip(self.entries, summaries):
+                entry.detail = value
+                entry.setAccessibleName(entry.text()+' '+value)
+                entry.update()
+
+    def add(self, widget):
         area = QScrollArea()
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         area.setWidget(widget)
-        self.tabs.addTab(name)
         self.pages.addWidget(area)
 
     def appearance_page(self):
@@ -363,7 +462,7 @@ class Options(Sheet):
 
     def commit(self):
         if (self.restrict.isChecked() or self.suggest.currentData()) and not self.path:
-            self.tabs.setCurrentIndex(3)
+            self.pages.setCurrentIndex(3)
             self.fail('请先选择应用')
             return False
         data = engine_data(self.owner.engine)
@@ -375,9 +474,14 @@ class Options(Sheet):
             if data != engine_data(self.owner.engine):
                 self.owner.apply_config(data)
         except ValueError as exc:
-            self.tabs.setCurrentIndex(0)
+            self.pages.setCurrentIndex(0)
             self.fail(str(exc))
             return False
+        if self.tasks.point is not self.previous_point:
+            with self.owner.engine.lock:
+                self.owner.engine.enabled = False
+                self.owner.engine.stop_all('已更改点击位置')
+                self.owner.point = self.tasks.point
         self.owner.options.update(target=self.path, restrict=self.restrict.isChecked(),
                                   suggest=self.suggest.currentData())
         self.owner.update_policy()

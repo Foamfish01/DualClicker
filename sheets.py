@@ -1,6 +1,7 @@
 """Shared sheet window for secondary actions."""
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout
+from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect,
+                               QStackedWidget, QVBoxLayout)
 from glass import INK, RED, animation, backdrop, box, color, label, painter, row, tint, tool
 
 
@@ -11,14 +12,15 @@ class Sheet(QDialog):
         self.setWindowTitle(title)
         self.setModal(True)
         self.setFixedWidth(width)
-        self.entry = animation(self, self._enter, 155)
+        self.entry = animation(self, self._enter, 188)
         self.entry.setStartValue(0.)
         self.entry.setEndValue(1.)
         self.stack = QVBoxLayout(self)
         self.stack.setContentsMargins(27, 24, 27, 26)
         self.stack.setSpacing(13)
-        top = row()
-        top.addWidget(label(title, 19, 700, INK))
+        self.heading = top = row()
+        self.title = label(title, 19, 700, INK)
+        top.addWidget(self.title)
         top.addStretch()
         top.addWidget(tool('close', '关闭', self.reject, accent=RED))
         self.stack.addLayout(top)
@@ -33,8 +35,8 @@ class Sheet(QDialog):
 
     def _enter(self, value):
         if self.isVisible() and hasattr(self, '_origin'):
-            self.move(self._origin.x(), self._origin.y()+round((1-value)*6))
-            self.setWindowOpacity(.86+.14*value)
+            self.move(self._origin.x(), self._origin.y()+round((1-value)*9))
+            self.setWindowOpacity(.68+.32*value)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -46,3 +48,41 @@ class Sheet(QDialog):
         if self.entry.duration() and QApplication.platformName() != 'offscreen':
             self._enter(0.)
             self.entry.start()
+
+
+class PageStack(QStackedWidget):
+    """Slide only the entering page, without rasterizing or scaling its text."""
+    def __init__(self):
+        super().__init__()
+        self.active = None
+        self.slide = animation(self, self._step, 184)
+        self.slide.setStartValue(0.)
+        self.slide.setEndValue(1.)
+        self.slide.finished.connect(self._finish)
+
+    def setCurrentIndex(self, index):
+        previous = self.currentIndex()
+        if index == previous:
+            return
+        self._finish()
+        super().setCurrentIndex(index)
+        if self.isVisible() and self.slide.duration() and self.currentWidget():
+            self.active = self.currentWidget()
+            self.fade = QGraphicsOpacityEffect(self.active)
+            self.active.setGraphicsEffect(self.fade)
+            self.direction = -1 if index == self.count()-1 else 1
+            self._step(0.)
+            self.slide.start()
+
+    def _step(self, t):
+        if self.active:
+            self.active.move(round(self.direction*14*(1-t)), 0)
+            self.fade.setOpacity(.25+.75*t)
+
+    def _finish(self):
+        self.slide.stop()
+        if self.active:
+            self.active.move(0, 0)
+            self.active.setGraphicsEffect(None)
+            self.active = None
+            self.fade = None

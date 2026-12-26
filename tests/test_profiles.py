@@ -77,6 +77,7 @@ class SettingsTests(unittest.TestCase):
         before = engine_data(self.engine)
         self.engine.enabled = True
         for field, bad in [('task', {'new_limit': 3}), ('task', {'max_ms': -1}),
+                           ('task', {'trigger_mode': 'always'}), ('task', {'delay_ms': 60_001}),
                            ('task', {'max_clicks': True}), ('cps_low', float('nan')),
                            ('trigger', {'kind': 'key', 'key': 'f6'})]:
             with self.subTest(field=field, bad=bad):
@@ -113,7 +114,8 @@ class SettingsTests(unittest.TestCase):
     def test_declared_requirements_must_take_effect_in_every_import_layer(self):
         empty = dict(sample(), shared_limit=0, link_mode='independent')
         empty['channels'][0]['task'] = {}
-        for feature in ('sharedLimit', 'perRunLimits', 'burst', 'ramp', 'smoothness', 'linkMode'):
+        for feature in ('sharedLimit', 'perRunLimits', 'burst', 'ramp', 'smoothness', 'linkMode',
+                        'toggleTrigger', 'startDelay'):
             with self.subTest(feature=feature), self.assertRaises(ValueError):
                 load_engine(self.engine, dict(empty, requires=[feature]))
         empty['channels'][1]['task'] = {'max_clicks': 2}
@@ -130,6 +132,44 @@ class SettingsTests(unittest.TestCase):
         atomic_save(self.home/'configs.v2.json', dict(wrapper, profiles=[empty]))
         with self.assertRaises(ValueError):
             load_profiles(self.home)
+
+    def test_delayed_toggle_roundtrip_explicit_summary_and_capability_checks(self):
+        data = sample()
+        data['channels'][0]['task'].update(trigger_mode='toggle', delay_ms=1250)
+        data['channels'][1]['task'].update(trigger_mode='hold', delay_ms=0)
+        path = self.home / 'toggle.json'
+        export_profile(path, data)
+        wrapper = json.loads(path.read_text(encoding='utf-8'))
+        self.assertTrue({'toggleTrigger', 'startDelay'} <= set(wrapper['requires']))
+        proposed = import_profile(path)
+        self.assertEqual(proposed['channels'][1]['task'], {})
+        self.assertIn('按一次启动，再按停止', profile_summary(proposed))
+        self.assertIn('延时 1.25 秒', profile_summary(proposed))
+        self.assertIn('按住运行 → 按一次启动，再按停止', differences(sample(), proposed)[0])
+        self.assertIn('→ 按住运行', differences(proposed, sample())[0])
+        save_profiles(self.home, [proposed])
+        save_session(self.home, proposed)
+        self.assertEqual(load_profiles(self.home), [load_session(self.home)])
+        self.engine.enabled = True
+        load_engine(self.engine, load_session(self.home))
+        self.assertFalse(self.engine.enabled)
+        self.assertEqual(self.engine.channels[0].task, data['channels'][0]['task'])
+        for field in ('trigger_mode', 'delay_ms'):
+            malformed = deepcopy(wrapper)
+            del malformed['profile']['channels'][0]['task'][field]
+            atomic_save(path, malformed)
+            with self.assertRaises(ValueError):
+                import_profile(path)
+
+    def test_inactive_second_trigger_is_not_advertised_in_alternating_profiles(self):
+        data = dict(sample(), link_mode='alternate')
+        data['channels'][1]['task'] = dict(trigger_mode='toggle', delay_ms=1000)
+        self.assertNotIn('再按停止', profile_summary(data))
+        self.assertNotIn('延时', profile_summary(data))
+        with self.assertRaises(ValueError):
+            load_engine(self.engine, dict(data, requires=['toggleTrigger']))
+        active = dict(data, link_mode='independent')
+        self.assertIn('随通道一 → 按一次启动，再按停止', differences(data, active)[0])
 
     def test_engine_validation_failure_does_not_disarm_or_stop_existing_settings(self):
         self.engine.enabled = True

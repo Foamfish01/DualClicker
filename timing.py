@@ -6,7 +6,7 @@ import random
 
 MAX_COUNT = 1_000_000
 MAX_MS = 86_400_000
-TASK_BOUNDS = dict(max_clicks=MAX_COUNT, max_ms=MAX_MS, ramp_ms=60_000,
+TASK_BOUNDS = dict(max_clicks=MAX_COUNT, max_ms=MAX_MS, ramp_ms=60_000, delay_ms=60_000,
                    burst=MAX_COUNT, rest_ms=MAX_MS, rounds=MAX_COUNT)
 LINK_MODES = ('independent', 'exclusive', 'alternate')
 _CORRELATION = {'slow': .93, 'normal': .8, 'fast': .55}
@@ -16,7 +16,7 @@ def normalize_task(task):
     """Copy validated fields. Never turn an unrecognised limit into an unlimited hold."""
     if task is None:
         return {}
-    if not isinstance(task, dict) or task.keys() - TASK_BOUNDS.keys() - {'smoothness'}:
+    if not isinstance(task, dict) or task.keys() - TASK_BOUNDS.keys() - {'smoothness', 'trigger_mode'}:
         raise ValueError('无法识别任务设置')
     result = {}
     for key, upper in TASK_BOUNDS.items():
@@ -27,6 +27,11 @@ def normalize_task(task):
             raise ValueError(f'任务参数 {key} 必须是 0 到 {upper} 的整数')
         if value:
             result[key] = value
+    trigger_mode = task.get('trigger_mode', 'hold')
+    if trigger_mode not in ('hold', 'toggle'):
+        raise ValueError('触发方式无效')
+    if trigger_mode == 'toggle':
+        result['trigger_mode'] = trigger_mode
     smoothness = task.get('smoothness')
     if smoothness is not None:
         if not isinstance(smoothness, str) or smoothness not in _CORRELATION:
@@ -74,8 +79,10 @@ class TaskClock:
     def __init__(self, task, start=0., rng=None):
         task = normalize_task(task)
         self.stream = Rhythm(rng, task.get('smoothness', 'normal'))
-        self.start = self.deadline = start
-        self.cutoff = start + task.get('max_ms', math.inf) / 1000
+        self.duration = task.get('max_ms', math.inf) / 1000
+        self.delaying = bool(task.get('delay_ms'))
+        self.start = self.deadline = start + task.get('delay_ms', 0) / 1000
+        self.cutoff = self.start + self.duration
         self.limit = task.get('max_clicks', 0)
         self.ramp = task.get('ramp_ms', 0) / 1000
         self.burst = task.get('burst', 0)
@@ -83,6 +90,12 @@ class TaskClock:
         self.rest = task.get('rest_ms', 0) / 1000
         self.count = 0
         self.resting = False
+
+    def begin(self, first):
+        """Anchor duration and ramp at the first output, excluding startup delay."""
+        self.start = self.deadline = first
+        self.cutoff = first + self.duration
+        self.delaying = False
 
     def reason(self, now):
         if now >= self.cutoff:
@@ -95,6 +108,8 @@ class TaskClock:
 
     def advance(self, rates, mode, at, completed):
         """Return a stop reason or set the next deadline, never replaying missed ticks."""
+        if self.delaying:
+            self.begin(at)
         self.count += 1
         reason = self.reason(completed)
         self.resting = False

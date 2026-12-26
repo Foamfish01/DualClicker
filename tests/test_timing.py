@@ -10,7 +10,10 @@ from timing import Rhythm, TaskClock, normalize_task, preview_schedule, schedule
 class TimingTests(unittest.TestCase):
     def test_settings_are_validated_before_any_runtime_change(self):
         self.assertEqual(normalize_task({'max_ms': 0, 'max_clicks': None,
+                                         'trigger_mode': 'hold', 'delay_ms': 0,
                                          'smoothness': 'normal'}), {})
+        self.assertEqual(normalize_task(dict(trigger_mode='toggle', delay_ms=60_000)),
+                         {'trigger_mode': 'toggle', 'delay_ms': 60_000})
         task = dict(burst=2, rest_ms=80, rounds=4, smoothness='slow')
         copied = validate_tasks([task, {}], 'alternate', 7)
         self.assertEqual(copied, [task, {}])
@@ -18,7 +21,9 @@ class TimingTests(unittest.TestCase):
         for invalid in [[], '5', {'maxClicks': 1}, {'max_clicks': -1}, {'max_ms': True},
                         {'max_ms': 86_400_001}, {'smoothness': []}, {'smoothness': 'quick'},
                         {'burst': 3, 'rounds': 2}, {'rounds': 5}, {'rest_ms': 100},
-                        {'burst': 1.25}, {'ramp_ms': 60_001}]:
+                        {'burst': 1.25}, {'ramp_ms': 60_001}, {'trigger_mode': 'auto'},
+                        {'trigger_mode': None}, {'trigger_mode': []}, {'delay_ms': -1},
+                        {'delay_ms': True}, {'delay_ms': 2.5}, {'delay_ms': 60_001}]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 normalize_task(invalid)
         for bad in [([{}], 'independent', 0), ([{}, {}], 'dual', 0),
@@ -51,6 +56,32 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(len(schedule(fixed, 'smooth', {'max_ms': 300})), 3)
         self.assertEqual(len(schedule((100, 100), 'smooth')), 500)
         self.assertEqual(len(schedule((1, 1), 'smooth')), 5)
+
+    def test_start_delay_shifts_first_output_ramp_rest_and_cutoff(self):
+        task = dict(trigger_mode='toggle', delay_ms=1200, max_ms=400,
+                    burst=2, rounds=2, rest_ms=200)
+        actual = schedule((10, 10), 'smooth', task)
+        self.assertEqual([round(t, 3) for t in actual], [1.2, 1.3, 1.5])
+        self.assertEqual(schedule((5, 10), 'smooth', {'delay_ms': 5000}), ())
+        self.assertEqual(schedule((5, 10), 'smooth', {'delay_ms': 4999}), (4.999,))
+        shifted = schedule((5, 15), 'smooth', dict(delay_ms=700, ramp_ms=250),
+                           rng=random.Random(1))
+        self.assertAlmostEqual(shifted[1], .9)
+        clock = TaskClock(task, start=10.)
+        self.assertTrue(clock.delaying)
+        self.assertAlmostEqual(clock.deadline, 11.2)
+        self.assertFalse(clock.advance((10, 10), 'smooth', 12., 12.))
+        self.assertFalse(clock.delaying)
+        self.assertEqual(clock.start, 12.)
+        self.assertAlmostEqual(clock.cutoff, 12.4)
+        self.assertAlmostEqual(clock.deadline, 12.1)
+
+    def test_delay_reorders_shared_preview_and_alternate_uses_first_task_only(self):
+        tracks = [((10, 10), 'smooth', dict(trigger_mode='toggle', delay_ms=400)),
+                  ((10, 10), 'smooth', dict(delay_ms=100))]
+        self.assertEqual(preview_schedule(tracks, 'independent', 2), ((), (.1, .2)))
+        self.assertEqual(preview_schedule(tracks, 'exclusive', 1), ((), (.1,)))
+        self.assertEqual(preview_schedule(tracks, 'alternate', 2), ((.4,), (.5,)))
 
     def test_rest_and_global_task_limits(self):
         task = {'burst': 2, 'rest_ms': 300, 'rounds': 3}

@@ -118,7 +118,8 @@ class WorkflowTests(unittest.TestCase):
         dlg.quality.setCurrentIndex(dlg.quality.findData('flat'))
         self.assertTrue(glass.DARK)
         self.assertEqual(glass.QUALITY, 'flat')
-        dlg.tabs.setCurrentIndex(2)
+        dlg.back.click()
+        dlg.entries[2].click()
         density = dlg.findChild(HudOptions).density
         density.setCurrentIndex((density.currentIndex()+1) % density.count())
         self.assertNotEqual(hud, w.hud.preferences())
@@ -163,6 +164,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_backup_requires_confirmation_and_restores_disarmed(self):
         w = self.win
+        self.engine.bind(0, F6)
         w.panels[0].set_rates(5, 15)
         w.save_session()
         w.panels[0].set_rates(31, 42)
@@ -282,3 +284,104 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsNone(w.dialog)
         self.assertFalse(engine.enabled)
         self.assertIsNone(engine.channels[1].trigger)
+
+    def test_drag_reflow_retains_edits_and_never_stops_a_held_lane(self):
+        w = self.win
+        self.engine.bind(0, F6)
+        self.engine.bind(1, F7)
+        w.panels[1].set_rates(5.25, 8.75)
+        w.toggle.click()
+        self.engine.input(F6, True)
+        before = self.engine.channels[0].run
+        self.assertIsNotNone(before)
+        for _ in range(3):
+            w.resize(472, 590)
+            self.app.processEvents()
+            self.assertTrue(w.lane_tabs.isVisible())
+            w.lane_tabs.group.button(1).click()
+            self.assertTrue(w.panels[1].isVisible())
+            self.assertFalse(w.panels[0].isVisible())
+            w.resize(458, 278)
+            self.app.processEvents()
+            self.assertTrue(w.compact_body.isVisible())
+            self.assertTrue(w.stop.isVisible())
+            w.resize(410, 168)
+            self.app.processEvents()
+            self.assertTrue(w.mini_summary.isVisible())
+            self.assertFalse(w.body.isVisible())
+            self.assertTrue(w.stop.isEnabled())
+            w.resize(780, 512)
+            self.app.processEvents()
+            self.assertFalse(w.lane_tabs.isVisible())
+            self.assertTrue(all(p.isVisible() for p in w.panels))
+            self.assertEqual(w.panels[1].ch.rates, (5.25, 8.75))
+            self.assertIs(before, self.engine.channels[0].run)
+        w.stop.click()
+        self.assertIsNone(self.engine.channels[0].run)
+
+    def test_first_button_guides_binding_and_arming_does_not_click(self):
+        w = self.win
+        self.assertEqual(w.toggle.text(), '绑定触发键')
+        w.toggle.click()
+        self.assertIsNotNone(w.dialog)
+        self.engine.input(F6, True)
+        self.engine.input(F6, False)
+        w.refresh()
+        self.assertEqual(w.toggle.text(), '开启热键')
+        w.toggle.click()
+        self.assertEqual(w.status.state[0], '待命')
+        self.assertEqual(self.sent, [])
+        self.engine.input(F6, True)
+        w.refresh()
+        self.assertEqual(w.status.state[0], '点击中')
+        self.engine.input(F6, False)
+        w.refresh()
+        self.assertEqual(w.status.state[0], '待命')
+        w.toggle.click()
+        self.assertEqual(w.status.state[0], '已关闭')
+
+    def test_settings_navigation_and_cancellable_delayed_toggle(self):
+        w = self.win
+        self.engine.bind(0, F6)
+        w.settings_button.click()
+        dlg = w.dialog
+        self.assertTrue(dlg.entries[0].isVisible())
+        self.assertFalse(dlg.tasks.isVisible())
+        dlg.entries[0].click()
+        fields = dlg.tasks.fields[0]
+        fields['trigger_mode'].setCurrentIndex(1)
+        fields['delay_ms'].setValue(3.)
+        dlg.back.click()
+        dlg.entries[1].click()
+        dlg.back.click()
+        dlg.apply_button.click()
+        self.assertIsNone(w.dialog)
+        w.toggle.click()
+        self.engine.input(F6, True)
+        self.engine.input(F6, False)
+        w.refresh()
+        self.assertEqual(w.status.state[0], '倒计时')
+        self.assertTrue(w.stop.isEnabled())
+        self.engine.input(F6, True)
+        self.engine.input(F6, False)
+        w.refresh()
+        self.assertEqual(w.status.state[0], '待命')
+        self.assertEqual(self.sent, [])
+
+    def test_fixed_position_is_session_only_and_has_polling_fallback(self):
+        import point
+        w = self.win
+        self.engine.bind(0, F6)
+        w.open_settings(page=0)
+        fixed = point.FixedPoint((42, 53), (110, 55, 117, 0, 0, 500, 500))
+        w.dialog.tasks.set_point(fixed)
+        self.assertTrue(w.dialog.commit())
+        self.assertIs(w.point, fixed)
+        self.assertNotIn('point', read_json(self.prefs, {}))
+        self.assertNotIn('point', load_session(self.home))
+        w.toggle.click()
+        self.engine.input(F6, True)
+        with patch('targets._win') as win:
+            win.foreground.return_value = 555
+            w.check_target()
+        self.assertIsNone(self.engine.channels[0].run)

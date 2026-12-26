@@ -21,6 +21,7 @@ class Segments(QWidget):
         self.setLayout(layout)
         layout.setContentsMargins(3, 3, 3, 3)
         self.accent = accent
+        self.segment_count = len(names)
         self._edges = (0., 0.)
         self._speed = (0., 0.)
         self._target = 0.
@@ -79,7 +80,7 @@ class Segments(QWidget):
         p = painter(self)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         box(p, r, 12, color('#071429', 112) if glass.DARK else color('#486b91', 25))
-        w = (self.width()-6)/3
+        w = (self.width()-6)/self.segment_count
         a, b = self._edges
         height = self.height()-8-min(2.2, abs(a-b)*11)
         shape = QRectF(4+w*a, (self.height()-height)*.5, w*(1+b-a)-2, height)
@@ -96,12 +97,29 @@ class Segments(QWidget):
         p.end()
 
 
+class LaneSelector(Segments):
+    currentChanged = Signal(int)
+
+    def __init__(self):
+        super().__init__(glass.BLUE, ('通道一', '通道二'), 38)
+        self.setAccessibleName('编辑通道')
+        self.select(0)
+        self.selected.connect(self.setCurrentIndex)
+
+    def setCurrentIndex(self, index):
+        self.select(index, True)
+        self.currentChanged.emit(index)
+
+    def currentIndex(self):
+        return self.group.checkedId()
+
+
 class Badge(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedSize(86, 32)
         self.state = None
-        self.put('未启用', MUTED)
+        self.put('未绑定', MUTED)
 
     def put(self, text, ink):
         if (text, ink) != self.state:
@@ -149,7 +167,9 @@ class Counter(QWidget):
             progress = engine.shared_count if engine.link_mode == 'alternate' else self.ch.run_count
             reason = self.ch.stop_reason
             summary = ''
-            if running and self.ch.resting:
+            if running and self.ch.delaying:
+                summary = f'{max(0, self.ch.started_at-time.perf_counter()):.1f} s 后开始'
+            elif running and self.ch.resting:
                 summary = '休息中'
             elif running and task.get('max_clicks'):
                 summary = f"{progress}/{task['max_clicks']}"
@@ -169,7 +189,7 @@ class Counter(QWidget):
             available = self.width()
             if running:
                 p.setFont(font(16, 600, True))
-                value = '— CPS' if rate is None else f'{rate:.1f} CPS'
+                value = '' if self.ch.delaying or self.ch.resting else ('— CPS' if rate is None else f'{rate:.1f} CPS')
                 vwidth = p.fontMetrics().horizontalAdvance(value)+3
                 show_total = width+vwidth+16 <= available
                 p.setPen(color(self.accent))
@@ -204,7 +224,8 @@ class ChannelPanel(Panel):
         self.mouse = MouseIcon(self.ch, i)
         header.addWidget(self.mouse)
         name = ('通道一', '通道二')[i]
-        header.addWidget(label(name, 19, 700, INK))
+        self.title = label(name, 19, 700, INK)
+        header.addWidget(self.title)
         self.counter = Counter(self.ch, self.accent)
         header.addWidget(self.counter, 1)
         stack.addLayout(header)
@@ -243,7 +264,10 @@ class ChannelPanel(Panel):
         self.bind.clicked.connect(lambda: self.capture.emit(self.i))
         for text, w in [('点击键', self.segments), ('触发键', self.bind)]:
             line = row(12)
-            line.addWidget(label(text, 14, 500))
+            caption = label(text, 14, 500)
+            if w is self.bind:
+                self.binding_label = caption
+            line.addWidget(caption)
             line.addWidget(w, 1)
             stack.addLayout(line)
             if w is self.segments:
@@ -334,11 +358,14 @@ class ChannelPanel(Panel):
         follow = self.engine.link_mode == 'alternate' and self.i == 1
         inherited = self.engine.channels[0].rates if follow else None
         state = (self.engine.enabled, c.trigger, bool(c.run), c.count, c.cps, follow, inherited,
-                 c.resting, c.stop_reason, c.run_count, self.engine.shared_count,
-                 int(time.perf_counter()*10) if c.run and (c.task.get('max_ms') or follow) else 0)
+                 c.resting, c.stop_reason, c.run_count, self.engine.shared_count, c.delaying,
+                 c.task.get('trigger_mode'),
+                 int(time.perf_counter()*10) if c.run and (c.task.get('max_ms') or follow or c.delaying) else 0)
         if self.last == state:
             return
         self.last = state
+        action = '按键切换' if c.task.get('trigger_mode') == 'toggle' else '按住触发'
+        self.binding_label.setText(action if c.trigger and not follow else '触发键')
         self.bind.symbol = ('mouse' if c.trigger['kind'] == 'mouse' else 'key') if c.trigger else ''
         title = c.trigger['label'] if c.trigger else '点击绑定'
         if follow:

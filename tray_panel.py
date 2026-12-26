@@ -25,7 +25,9 @@ class Lane(QWidget):
             if e.link_mode == 'alternate' and self.index:
                 trigger = '交替'
             total = f'{ch.count:,} 次'
-            if ch.resting:
+            if ch.delaying:
+                total = '倒计时'
+            elif ch.resting:
                 total = '休息中'
             elif ch.run and ch.cps:
                 total = f'{ch.cps:.1f} CPS'
@@ -85,9 +87,9 @@ class TrayPanel(QWidget):
         for lane in self.lanes:
             layout.addWidget(lane)
         actions = row(8)
-        self.toggle = Button('启用', 'power', 'main', 42)
+        self.toggle = Button('开启热键', 'power', 'main', 42)
         self.toggle.clicked.connect(self.toggle_enabled)
-        self.stop = Button('全部停止', 'stop', 'stop', 42)
+        self.stop = Button('停止点击', 'stop', 'stop', 42)
         self.stop.clicked.connect(owner.stop_all)
         actions.addWidget(self.toggle)
         actions.addWidget(self.stop)
@@ -138,16 +140,15 @@ class TrayPanel(QWidget):
         self.themes.select(tuple(self.modes).index(self.owner.options.get('theme', 'system')), animate)
 
     def toggle_enabled(self):
-        self.owner.toggle_enabled()
-        if self.owner.engine.enabled and not any(c.trigger for c in self.owner.engine.channels):
-            self.route(self.owner.expand, False)
+        self.owner.primary_action()
 
     def refresh(self):
         if not self.isVisible():
             return
         self.badge.put(*self.owner.status.state)
         e = self.owner.engine
-        self.toggle.setText('停用' if e.enabled else '启用')
+        self.toggle.symbol = self.owner.toggle.symbol
+        self.toggle.setText(self.owner.toggle.text())
         self.toggle.setEnabled(not e.blocked)
         self.stop.setEnabled(any(ch.run for ch in e.channels))
         for lane in self.lanes:

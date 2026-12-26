@@ -140,6 +140,13 @@ class SafetyTests(unittest.TestCase):
         self.addCleanup(self.monitor.close)
         self.assertTrue(self.monitor.register(21))
 
+    def test_pyside_pointer_without_declared_length(self):
+        from shiboken6 import VoidPtr
+        msg = wt.MSG()
+        msg.hWnd, msg.message, msg.wParam = 21, 0x02B1, 7
+        self.monitor.native_event(VoidPtr(ct.addressof(msg)))
+        self.assertEqual(self.events, ['系统锁屏'])
+
     def emit(self, code, event, data=None, hwnd=21):
         msg = wt.MSG()
         msg.hWnd, msg.message, msg.wParam = hwnd, code, event

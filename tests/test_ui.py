@@ -179,7 +179,8 @@ class WindowTests(unittest.TestCase):
 
     def test_compact_numbers_and_keyboard_pause(self):
         w = self.win
-        w.resize(w.minimumSize())
+        w.resize(680, 476)
+        w.engine.bind(0, dict(kind='key', key='f6', label='F6'))
         w.toggle_enabled()
         for panel in w.panels:
             panel.set_rates(98.99, 99.99)

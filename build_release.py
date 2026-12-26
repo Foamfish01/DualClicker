@@ -42,6 +42,7 @@ def main(preview=False):
         for name in ('README.md', 'CHANGELOG.md', 'docs/guide.md', 'docs/roadmap.md',
                      'docs/roadmap.html', 'docs/images/dark.png', 'docs/images/tasks.png',
                      'docs/images/tray-dark.png', 'docs/images/settings-dark.png',
+                     'docs/images/settings.png', 'docs/images/narrow.png', 'docs/images/mini.png',
                      'docs/images/v1.1.0/dualclicker.png', 'docs/images/v1.1.0/hud.png',
                      'docs/images/v1.1.0/hud-edit.png', *('assets/'+name for name in assets),
                      'docs/images/dualclicker.png', 'docs/images/hud.png', 'docs/images/hud-edit.png',
@@ -50,10 +51,11 @@ def main(preview=False):
                      'glass.py', 'panels.py', 'settings.py', 'click_engine.py', 'inputs.py',
                      'speed_range.py', 'hud.py', 'preview.py', 'instance.py',
                      'appearance.py', 'profiles.py', 'targets.py', 'tray_panel.py',
-                     'options.py', 'diagnostics.py', 'timing.py', 'sheets.py', 'hud_options.py',
+                     'point.py', 'window_frame.py', 'options.py', 'diagnostics.py', 'timing.py', 'sheets.py', 'hud_options.py',
                      'tests/test_timing.py', 'tests/test_profiles.py', 'tests/test_workflows.py',
                      'tests/test_diagnostics.py', 'tests/test_hud.py', 'tests/test_targets.py',
                      'tests/test_engine.py', 'tests/test_ui.py', 'tests/test_preview.py',
+                     'tests/test_window_frame.py', 'tests/test_point.py',
                      'tests/test_range.py', 'tests/test_instance.py'):
             package.write(root/name, name)
     print(f'Built {exe} ({exe.stat().st_size:,} bytes)')

@@ -59,6 +59,16 @@ def _global(cfg):
     return _LINK[cfg['link_mode']] + (f' · 合计最多 {shared} 次' if shared else '')
 
 
+def _activation(cfg, index):
+    if index == 1 and cfg['link_mode'] == 'alternate':
+        return '随通道一'
+    task = cfg['channels'][index]['task']
+    mode = '按一次启动，再按停止' if task.get('trigger_mode') == 'toggle' else '按住运行'
+    if task.get('delay_ms'):
+        mode += f"，延时 {task['delay_ms']/1000:g} 秒"
+    return mode
+
+
 def profile_summary(data):
     """Use only canonical task and binding fields, never names, paths or history."""
     cfg = validate_config(data)
@@ -67,7 +77,7 @@ def profile_summary(data):
         if i == 1 and cfg['link_mode'] == 'alternate':
             lines.append(f"通道二　{_MOUSE[ch['click_button']]}，随通道一交替")
             continue
-        parts = [f"{_key(ch['trigger'])} → {_MOUSE[ch['click_button']]}",
+        parts = [f"{_key(ch['trigger'])} → {_MOUSE[ch['click_button']]}", _activation(cfg, i),
                  _speed(ch) + ' CPS', _mode(ch), _task(ch)]
         lines.append(_LANES[i] + '　' + ' · '.join(p for p in parts if p))
     if cfg['master_trigger']:
@@ -78,6 +88,11 @@ def profile_summary(data):
 def differences(current, candidate, layout=False):
     old, new = validate_config(current), validate_config(candidate)
     changed = []
+    # Put trigger behaviour before long task details in the single-line preview.
+    for i in range(2):
+        before, after = _activation(old, i), _activation(new, i)
+        if before != after:
+            changed.append(_LANES[i] + '　' + before + ' → ' + after)
     if _global(old) != _global(new):
         changed.append(_global(old) + ' → ' + _global(new))
     for i, (before, after) in enumerate(zip(old['channels'], new['channels'])):
@@ -138,12 +153,14 @@ def _field(placeholder):
 
 def _templates():
     # Templates deliberately contain no active key bindings.
-    for name, low, high, task in (('定速练习', 6, 6, {'max_clicks': 30}),
+    for name, low, high, task in (('一键双击', 10, 10, {'trigger_mode': 'toggle', 'max_clicks': 2}),
+                                  ('一键三击', 10, 10, {'trigger_mode': 'toggle', 'max_clicks': 3}),
+                                  ('定速练习', 6, 6, {'max_clicks': 30}),
                                   ('限时练习', 8, 12, {'max_ms': 10000}),
                                   ('三轮练习', 8, 12, {'burst': 10, 'rounds': 3, 'rest_ms': 1000})):
         yield validate_config(dict(name=name, channels=[
             dict(click_button='left', cps_low=low, cps_high=high, task=task),
-            dict(click_button='right', cps_low=6, cps_high=6, task={'max_clicks': 30})]))
+            dict(click_button='right', cps_low=low, cps_high=high, task=dict(task))]))
 
 
 class Profiles(Sheet):

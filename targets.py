@@ -39,6 +39,9 @@ class _Windows:
             return fn
 
         self.foreground = bind(user, 'GetForegroundWindow', wt.HWND)
+        self.root = bind(user, 'GetAncestor', wt.HWND, wt.HWND, wt.UINT)
+        self.rect = bind(user, 'GetWindowRect', wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
+        self.move = bind(user, 'SetCursorPos', wt.BOOL, ct.c_int, ct.c_int)
         self.cursor = bind(user, 'GetCursorPos', wt.BOOL, ct.POINTER(wt.POINT))
         self.at_point = bind(user, 'WindowFromPoint', wt.HWND, wt.POINT)
         self.process_id = bind(user, 'GetWindowThreadProcessId', wt.DWORD,
@@ -154,9 +157,10 @@ def allowed(target_path: str) -> bool:
 
 class SafetyMonitor:
     """Register and close on the Qt message-loop thread. No raw input streams."""
-    def __init__(self, callback, on_foreground=None):
+    def __init__(self, callback, on_foreground=None, on_window=None):
         self.callback = callback
         self.on_foreground = on_foreground
+        self.on_window = on_window
         self.hwnd = 0
         self._session = False
         self._devices = []
@@ -169,6 +173,8 @@ class SafetyMonitor:
             return
         # An out-of-context event is queued. Resolve its HWND, not the current
         # foreground, or a fast switch away and back could look like two matches.
+        if self.on_window:
+            self.on_window(window)
         try:
             pid = _pid(window)
             path = _executable(pid)
@@ -214,10 +220,14 @@ class SafetyMonitor:
         self.hwnd = 0
 
     def native_event(self, message):
-        if not self.hwnd or not message:
+        if not self.hwnd or message is None:
             return
         try:
-            msg = wt.MSG.from_address(int(message))
+            # A Qt VoidPtr can have no declared length even for a valid address.
+            address = int(message)
+            if address < 65536:
+                return
+            msg = wt.MSG.from_address(address)
             if msg.hWnd != self.hwnd:
                 return
             event = msg.message, msg.wParam

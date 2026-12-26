@@ -293,6 +293,205 @@ class TaskTests(unittest.TestCase):
             e.input(X1, False)
             self.assertFalse(e.waiting_release)
 
+    def test_toggle_needs_two_distinct_presses_and_ignores_auto_repeat(self):
+        e = self.e
+        self.left.rates = (1, 1)
+        e.configure_tasks([dict(trigger_mode='toggle'), {}])
+        e.input(X1, True, physical=41)
+        self.wait_for(lambda: self.left.run_count == 1)
+        original = self.left.run
+        for _ in range(5):
+            e.input(X1, True, physical=41)
+        # Release can arrive under a different translated key name.
+        e.input(KEY, False, physical=41)
+        self.assertIs(self.left.run, original)
+        self.assertFalse(e.waiting_release)
+        e.input(X1, True, physical=41)
+        e.input(X1, True, physical=41)
+        self.drain()
+        self.assertEqual(self.sent, ['left'])
+        self.assertIsNone(self.left.run)
+        self.assertTrue(e.waiting_release)
+        e.input(X1, False, physical=41)
+        self.assertFalse(e.waiting_release)
+
+    def test_countdown_cancels_without_guard_checks_or_output(self):
+        e = self.e
+        checked = []
+        e.output_allowed = lambda: checked.append(1) or True
+        for action in ('release', 'toggle', 'escape', 'pause', 'off', 'capture',
+                       'rebind', 'configuration', 'disconnect'):
+            with self.subTest(action=action):
+                e.suspend(False)
+                e.cancel_capture()
+                e.enabled = True
+                e.bind(0, X1)
+                mode = 'hold' if action == 'release' else 'toggle'
+                e.configure_tasks([dict(trigger_mode=mode, delay_ms=60_000), {}])
+                e.input(X1, True)
+                self.assertTrue(self.left.delaying)
+                self.assertGreater(self.left.started_at, time.perf_counter())
+                e.input(X1, False)
+                if action != 'release':
+                    self.assertTrue(self.left.delaying)
+                if action == 'toggle':
+                    e.input(X1, True)
+                    e.input(X1, False)
+                elif action == 'escape':
+                    e.input(ESC, True)
+                elif action == 'pause':
+                    e.suspend(True)
+                elif action == 'off':
+                    e.toggle()
+                elif action == 'capture':
+                    e.begin_capture(0)
+                elif action == 'rebind':
+                    e.bind(0, KEY)
+                elif action == 'configuration':
+                    e.configure_tasks([{}, {}])
+                elif action == 'disconnect':
+                    with e.lock:
+                        e.enabled = False
+                        e.stop_all('输入设备已断开')
+                        e.held.clear()
+                self.drain()
+                self.assertIsNone(self.left.run)
+                self.assertFalse(self.left.delaying)
+                self.assertFalse(self.sent)
+                self.assertFalse(checked)
+
+    def test_countdown_and_first_guard_do_not_consume_runtime(self):
+        e = self.e
+        def guard():
+            time.sleep(.025)
+            return True
+        e.output_allowed = guard
+        self.left.rates = (1, 1)
+        e.configure_tasks([dict(delay_ms=40, max_ms=10, trigger_mode='toggle'), {}])
+        pressed = time.perf_counter()
+        e.input(X1, True)
+        e.input(X1, False)
+        self.drain()
+        self.assertEqual(self.sent, ['left'])
+        self.assertGreaterEqual(self.left.started_at - pressed, .04)
+        self.assertEqual(self.left.stop_reason, '时间到限')
+        self.assertFalse(self.left.delaying)
+
+    def test_toggle_shares_quota_after_release_and_latches_at_limit(self):
+        e = self.e
+        self.left.rates = self.right.rates = (1, 1)
+        e.configure_tasks([dict(trigger_mode='toggle')] * 2, 'independent', 2)
+        e.input(X1, True)
+        e.input(X1, False)
+        self.wait_for(lambda: self.left.run_count == 1)
+        e.input(X2, True)
+        self.drain()
+        self.assertEqual(self.sent, ['left', 'right'])
+        self.assertEqual(e.shared_count, 2)
+        self.assertEqual([c.stop_reason for c in e.channels], ['共享到限'] * 2)
+        e.input(X2, True)
+        e.input(X1, True)
+        self.assertIsNone(self.left.run)
+        self.assertIsNone(self.right.run)
+        e.input(X2, False)
+        e.input(X1, False)
+        e.input(X1, True)
+        e.input(X1, False)
+        self.wait_for(lambda: len(self.sent) == 3)
+        e.input(ESC, True)
+        self.drain()
+        self.assertEqual(e.shared_count, 1)
+
+    def test_alternating_toggle_uses_first_trigger_and_delay_only(self):
+        e = self.e
+        task = dict(trigger_mode='toggle', delay_ms=50, max_clicks=3)
+        e.configure_tasks([task, dict(delay_ms=60_000)], 'alternate')
+        with e._output:
+            e.input(X1, True)
+            e.input(X1, False)
+            self.assertTrue(all(c.delaying for c in e.channels))
+            e.input(X2, True)
+            e.input(X2, False)
+            self.assertIsNotNone(self.left.run)
+        self.drain()
+        self.assertEqual(self.sent, ['left', 'right', 'left'])
+        self.assertTrue(all(not c.delaying and c.stop_reason == '次数到限' for c in e.channels))
+        self.assertEqual(self.left.started_at, self.right.started_at)
+
+    def test_exclusive_toggle_takeover_interrupts_pending_delay(self):
+        e = self.e
+        e.configure_tasks([dict(trigger_mode='toggle', delay_ms=60_000),
+                           dict(max_clicks=1)], 'exclusive')
+        e.input(X1, True)
+        e.input(X1, False)
+        e.input(X2, True)
+        self.drain()
+        self.assertFalse(self.left.delaying)
+        self.assertEqual(self.left.stop_reason, '互斥停止')
+        self.assertEqual(self.sent, ['right'])
+
+    def test_toggle_guard_and_failure_after_key_up_do_not_restart(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                e = self.e
+                e.configure_tasks([dict(trigger_mode='toggle'), {}])
+                def guard():
+                    if failure:
+                        raise RuntimeError('test')
+                    return False
+                e.output_allowed = guard
+                with e._output:
+                    e.input(X1, True)
+                    e.input(X1, False)
+                self.drain()
+                self.assertIsNone(self.left.run)
+                self.assertEqual(self.left.stop_reason, '输出失败' if failure else '窗口保护')
+                self.assertEqual(e.enabled, not failure)
+                self.assertFalse(self.sent)
+
+    def test_toggle_can_cancel_during_the_first_target_check(self):
+        e = self.e
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def guard():
+            entered.set()
+            return release.wait(1.)
+        e.output_allowed = guard
+        e.configure_tasks([dict(trigger_mode='toggle', delay_ms=1), {}])
+        e.input(X1, True)
+        e.input(X1, False)
+        self.assertTrue(entered.wait(.5))
+        e.input(X1, True)
+        e.input(X1, False)
+        release.set()
+        self.drain()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.left.delaying)
+        self.assertEqual((self.left.run_count, e.shared_count), (0, 0))
+
+    def test_rapid_toggle_restart_ignores_old_completion_for_new_budget(self):
+        e = self.e
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def send(button):
+            self.sent.append(button)
+            if len(self.sent) == 1:
+                entered.set()
+                release.wait(1.)
+        e.click = send
+        e.configure_tasks([dict(trigger_mode='toggle'), {}], 'independent', 1)
+        e.input(X1, True)
+        e.input(X1, False)
+        self.assertTrue(entered.wait(.5))
+        for _ in range(2):  # stop, then immediately start again
+            e.input(X1, True)
+            e.input(X1, False)
+        release.set()
+        self.drain()
+        self.assertEqual(self.sent, ['left', 'left'])
+        self.assertEqual((self.left.count, self.left.run_count, e.shared_count), (2, 1, 1))
+        self.assertEqual(self.left.stop_reason, '共享到限')
+
     def test_odd_alternating_count_and_secondary_trigger(self):
         e = self.e
         e.configure_tasks([{'max_clicks': 5}, {'max_clicks': 1}], 'alternate')

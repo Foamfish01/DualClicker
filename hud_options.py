@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QPainterPath
 from PySide6.QtWidgets import (QApplication, QComboBox, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from glass import Button, label, linear, painter, row
-from hud import ANCHORS, SIZES, Lane, _layout, screen_key
+from hud import ANCHORS, DEFAULT, SIZES, Lane, _layout, screen_key
 
 
 class HudSample(QWidget):
@@ -40,7 +40,7 @@ class HudSample(QWidget):
             p.translate((self.width()-w)/2, (self.height()-h)/2)
             sample = (Lane('left', True, '10.6', True),
                       Lane('right', self.hud.density != 'single', '6.0'))
-            self.hud.draw(p, QSize(w, h), ('run', sample, '运行中'), preview=True)
+            self.hud.draw(p, QSize(w, h), ('run', sample, '点击中'), preview=True)
         finally:
             p.end()
 
@@ -57,7 +57,7 @@ class HudOptions(QWidget):
         self.sample = HudSample(hud)
         layout.addWidget(self.sample)
 
-        self.density = self._combo('布局', ['双路', '紧凑', '单路优先'])
+        self.density = self._combo('布局', ['宽版', '紧凑', '单路优先'])
         self.pattern = self._combo('预览背景', ['浅色', '深色', '格纹'])
         self.pattern.currentIndexChanged.connect(self.sample.set_pattern)
         line = row(10)
@@ -174,6 +174,6 @@ class HudOptions(QWidget):
         self.hud.recover(self.screen())
 
     def _reset(self):
-        self.hud.apply_preferences(dict(density='dual', shade=89, margin=28, idle_fade=False))
-        self.hud.resize(*SIZES['dual'])
+        self.hud.apply_preferences(dict(density=DEFAULT, shade=89, margin=28, idle_fade=False))
+        self.hud.resize(*SIZES[DEFAULT])
         self.hud.place('tr', 28)

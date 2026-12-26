@@ -15,20 +15,27 @@ from glass import BUTTONS, NAMES, _surface, animation, box, color, font, linear,
 
 ACCENTS = ('#abd3ff', '#89e6db')
 STATUS = {
-    'off': ('未启用', '#cad5e3'),
+    'unbound': ('未绑定', '#cad5e3'),
+    'off': ('已关闭', '#cad5e3'),
     'ready': ('待命', '#b9d5ff'),
-    'run': ('运行中', '#85e9c7'),
-    'pause': ('暂停', '#ffce89'),
+    'run': ('点击中', '#85e9c7'),
+    'delay': ('倒计时', '#b9d5ff'),
+    'rest': ('休息中', '#b9d5ff'),
+    'pause': ('已暂停', '#ffce89'),
     'edit': ('编辑中', '#adeaff'),
-    'error': ('失败', '#ffb9b6'),
+    'error': ('已失败', '#ffb9b6'),
     'done': ('已完成', '#93edce'),
     'wait': ('请松键', '#ffcc90'),
-    'guard': ('窗口', '#ffcc90'),
+    'guard': ('已拦截', '#ffcc90'),
 }
 LIMITS = {'次数到限', '时间到限', '共享到限', '分段完成'}
 REASONS = {'次数到限': '已满', '时间到限': '到时', '共享到限': '合计', '分段完成': '完成',
-           '输出失败': '失败', '互斥停止': '互斥', '窗口保护': '窗口', '休息': '休息'}
-SIZES = {'dual': (378, 56), 'compact': (225, 46), 'single': (235, 52)}
+           '输出失败': '失败', '互斥停止': '互斥', '窗口保护': '窗口', '休息': '休息',
+           '倒计时': '等待'}
+SIZES = {'dual': (378, 56), 'compact': (246, 40), 'single': (184, 40)}
+DEFAULT = 'compact'
+_ORIGINAL = dict(anchor='tr', dx=28, dy=28, w=378, h=56)
+_IDLE = ('off', 'ready', 'unbound')
 ANCHORS = ('tl', 'tr', 'bl', 'br')
 
 
@@ -70,7 +77,8 @@ def _clean_layout(record):
         return None
     return dict(anchor=record['anchor'], dx=_number(record.get('dx'), 0, 65535, 28),
                 dy=_number(record.get('dy'), 0, 65535, 28),
-                w=_number(record.get('w'), 160, 900, 378), h=_number(record.get('h'), 40, 200, 56))
+                w=_number(record.get('w'), 160, 900, SIZES[DEFAULT][0]),
+                h=_number(record.get('h'), 40, 200, SIZES[DEFAULT][1]))
 
 
 @dataclass(frozen=True)
@@ -82,17 +90,28 @@ class Lane:
     reason: str = ''
     remaining: str = ''
     progress: float | None = None
+    key: str = ''
 
 
 def _short_count(n):
     return str(n) if n < 10000 else f'{n//1000}k'
 
 
-def _lane(ch, task, count, shared_limit, shared_count, now):
+def _trigger_label(trigger):
+    if not trigger:
+        return ''
+    key = trigger.get('label') or str(trigger.get('key') or trigger.get('char') or '').upper()
+    return {'Backspace': '退格', 'Enter': '回车', 'Space': '空格', 'PageDown': '下翻页',
+            'PageUp': '上翻页'}.get(key, key.removeprefix('鼠标'))
+
+
+def _lane(ch, owner, count, shared_limit, shared_count, now):
+    task = getattr(owner, 'task', {}) or {}
     running = ch.run is not None
     reason = getattr(ch, 'stop_reason', '')
     if running:
-        reason = '休息' if getattr(ch, 'resting', False) else ''
+        reason = ('倒计时' if getattr(ch, 'delaying', False) else
+                  '休息' if getattr(ch, 'resting', False) else '')
     elif reason not in LIMITS and reason not in ('窗口保护', '输出失败', '互斥停止'):
         reason = ''
     progress = []
@@ -100,7 +119,7 @@ def _lane(ch, task, count, shared_limit, shared_count, now):
     clicks = task.get('max_clicks') or 0
     milliseconds = task.get('max_ms') or 0
     start = getattr(ch, 'started_at', 0.)
-    if running:
+    if running and reason != '倒计时':
         counts = []
         if clicks:
             counts.append(clicks-count)
@@ -118,8 +137,9 @@ def _lane(ch, task, count, shared_limit, shared_count, now):
     elif reason in LIMITS:
         progress.append(1.)
         parts.append(_short_count(shared_count if reason == '共享到限' else count)+'次')
-    return Lane(ch.button, running, _readout(ch.cps), bool(ch.trigger), reason,
-                ' · '.join(parts), min(1., round(max(progress), 3)) if progress else None)
+    return Lane(ch.button, running, _readout(ch.cps), bool(owner.trigger), reason,
+                ' · '.join(parts), min(1., round(max(progress), 3)) if progress else None,
+                _trigger_label(owner.trigger))
 
 
 def _snapshot(engine, editing, now):
@@ -130,20 +150,24 @@ def _snapshot(engine, editing, now):
         shared = getattr(engine, 'shared_count', 0)
         limit = getattr(engine, 'shared_limit', 0)
         alternate = getattr(engine, 'link_mode', '') == 'alternate'
-        channels = tuple(_lane(c, getattr(engine.channels[0] if alternate else c, 'task', {}) or {},
+        channels = tuple(_lane(c, engine.channels[0] if alternate else c,
                                shared if alternate else getattr(c, 'run_count', 0), limit, shared, now)
                          for c in engine.channels)
-    reasons = {c.reason for c in channels}
+    reasons = {c.reason for c in channels if c.reason}
+    live = [c for c in channels if c.running]
     if editing:
         mode = 'edit'
-    elif '输出失败' in reasons and not any(c.running for c in channels):
+    elif '输出失败' in reasons and not live:
         mode = 'error'
     elif blocked and (enabled or '预演' in pause):
         mode = 'pause'
+    elif not live and not reasons and not waiting and not any(c.bound for c in channels):
+        mode = 'unbound'
     elif not enabled:
         mode = 'off'
-    elif any(c.running for c in channels):
-        mode = 'run'
+    elif live:
+        mode = ('run' if any(not c.reason for c in live) else
+                'delay' if any(c.reason == '倒计时' for c in live) else 'rest')
     elif '窗口保护' in reasons:
         mode = 'guard'
     elif reasons & LIMITS:
@@ -152,10 +176,7 @@ def _snapshot(engine, editing, now):
         mode = 'wait'
     else:
         mode = 'ready'
-    if mode == 'pause' and pause:
-        title = next((s for s in ('预演', '录键', '设置', '调速', '方案', '编辑') if s in pause), '暂停')
-    else:
-        title = STATUS[mode][0]
+    title = '预演中' if mode == 'pause' and '预演' in pause else STATUS[mode][0]
     return mode, channels, title
 
 
@@ -187,16 +208,17 @@ class Hud(QWidget):
         self.setMouseTracking(True)
         self.setMinimumSize(160, 40)
         self.setMaximumSize(900, 200)
-        self.resize(378, 56)
+        self.resize(*SIZES[DEFAULT])
         area = QApplication.primaryScreen().availableGeometry()
         self.move(area.right()+1-self.width()-28, area.top()+28)
         self.engine = engine
         self.editing = False
         self.drag = None
-        self._snap = [0, 0]
-        self._glint = .35
+        self._glint = self._aim = .35
+        self._follow = QTimer(self, interval=16, timerType=Qt.PreciseTimer)
+        self._follow.timeout.connect(self._track_light)
         self._surface_key = None
-        self.density = 'dual'
+        self.density = DEFAULT
         self.shade = 89
         self.idle_fade = False
         self.margin = 28
@@ -207,7 +229,11 @@ class Hud(QWidget):
         self._fade = animation(self, self._fade_frame, 210)
         self._dimmed = 0.
         self._light = self._target = (0., 0., 0.)
-        self._transition = animation(self, self._frame)
+        self._transition = animation(self, self._frame, 190)
+        self._revealed = 1.
+        self._entrance = animation(self, self._show_frame, 165)
+        self._changing_flags = False
+        self._pause_reason = ''
         self.previous = None
         self.refresh()
         app = QApplication.instance()
@@ -235,11 +261,13 @@ class Hud(QWidget):
 
     def preferences(self):
         self._remember()
-        return dict(density=self.density, shade=self.shade, idle_fade=self.idle_fade,
+        return dict(layout_version=2, density=self.density, shade=self.shade, idle_fade=self.idle_fade,
                     margin=self.margin, screen=self._last_screen,
                     layouts={key: dict(layout) for key, layout in self._layouts.items()})
 
     def apply_preferences(self, data):
+        if data is None:
+            data = {}
         if not isinstance(data, dict):
             return
         if data.get('density') in tuple(SIZES):
@@ -249,6 +277,10 @@ class Hud(QWidget):
         if isinstance(data.get('idle_fade'), bool):
             self.idle_fade = data['idle_fade']
         layouts = data.get('layouts')
+        # Only migrate an untouched old default. A moved/resized HUD, including
+        # one with the old size, remains exactly where the user left it.
+        legacy = ('layout_version' not in data and data.get('density', 'dual') == 'dual'
+                  and self.margin == 28)
         if isinstance(layouts, dict):
             self._layouts = {key: clean for key, record in list(layouts.items())[:32]
                              if isinstance(key, str) and len(key) == 16
@@ -258,7 +290,17 @@ class Hud(QWidget):
             key = data.get('screen')
             target = screens.get(key) if isinstance(key, str) else None
             if self._layouts:
+                if legacy and all(r == _ORIGINAL for r in self._layouts.values()):
+                    self.density = DEFAULT
+                    for record in self._layouts.values():
+                        record['w'], record['h'] = SIZES[DEFAULT]
                 self.switch_screen(target or QApplication.primaryScreen(), remember=False)
+        elif legacy and not data:
+            area = self.target_screen().availableGeometry()
+            if _layout(self.geometry(), area) == _ORIGINAL:
+                self.density = DEFAULT
+                w, h = SIZES[DEFAULT]
+                self.setGeometry(_geometry(dict(_ORIGINAL, w=w, h=h), area))
         self._sync_idle()
         self.options_changed.emit()
         self.update()
@@ -323,23 +365,40 @@ class Hud(QWidget):
         self.editing, self.drag = enabled, None
         geom, visible = self.geometry(), self.isVisible()
         # Restore input transparency immediately, even while the rim is fading.
-        self.setWindowFlag(Qt.WindowTransparentForInput, not enabled)
-        self.setGeometry(geom)
-        self.setCursor(Qt.SizeAllCursor if enabled else Qt.ArrowCursor)
-        if visible:
-            self.show()
+        self._changing_flags = True
+        try:
+            self.setWindowFlag(Qt.WindowTransparentForInput, not enabled)
+            self.setGeometry(geom)
+            self.setCursor(Qt.SizeAllCursor if enabled else Qt.ArrowCursor)
+            if visible:
+                self.show()
+        finally:
+            self._changing_flags = False
         self.refresh()
 
     def _frame(self, progress):
         self._light = tuple(a + (b-a)*progress for a, b in zip(self._start, self._target))
         self.update()
 
+    def _track_light(self):
+        delta = self._aim-self._glint
+        if abs(delta) < .001 or not self._transition.duration() or not self.editing:
+            self._follow.stop()
+            self._glint = self._aim
+        else:
+            self._glint += delta*.34
+        self.update()
+
     def _fade_frame(self, value):
         self._dimmed = value
         self.update()
 
+    def _show_frame(self, value):
+        self._revealed = value
+        self.update()
+
     def _dim(self):
-        if self.idle_fade and self.isVisible() and self.previous[0] in ('off', 'ready'):
+        if self.idle_fade and self.isVisible() and self.previous[0] in _IDLE:
             if self._fade.duration():
                 self._fade.setStartValue(self._dimmed)
                 self._fade.setEndValue(1.)
@@ -351,20 +410,24 @@ class Hud(QWidget):
         self._idle.stop()
         self._fade.stop()
         self._dimmed = 0.
-        if self.idle_fade and self.isVisible() and self.previous[0] in ('off', 'ready'):
+        if self.idle_fade and self.isVisible() and self.previous[0] in _IDLE:
             self._idle.start()
 
     def refresh(self):
         state = _snapshot(self.engine, self.editing, time.perf_counter())
         mode, channels, title = state
-        if self.previous == state:
+        reason = getattr(self.engine, 'pause_reason', '') if mode == 'pause' else ''
+        if self.previous == state and reason == self._pause_reason:
             return
-        changed = self.previous is None or self.previous[0] != mode or self.previous[2] != title
+        changed = (self.previous is None or self.previous[0] != mode or self.previous[2] != title
+                   or reason != self._pause_reason)
         self.previous = state
+        self._pause_reason = reason
         if changed:
-            self.setAccessibleName('悬浮窗 · '+title)
+            self.setAccessibleName('悬浮窗 · '+title+(' · '+reason if reason and reason != title else ''))
             self._sync_idle()
-        target = (float(self.editing), *(float(c.running and mode == 'run') for c in channels))
+        target = (float(self.editing), *(float(c.running and not c.reason and mode == 'run')
+                                         for c in channels))
         if target != self._target:
             self._transition.stop()
             self._start, self._target = self._light, target
@@ -380,9 +443,17 @@ class Hud(QWidget):
         super().showEvent(event)
         self.refresh()
         self._sync_idle()
+        if not self._changing_flags and self._entrance.duration() and not glass.SOLID:
+            self._revealed = .38
+            self._entrance.setStartValue(self._revealed)
+            self._entrance.setEndValue(1.)
+            self._entrance.start()
 
     def hideEvent(self, event):
         self._transition.stop()
+        self._follow.stop()
+        self._entrance.stop()
+        self._revealed = 1.
         self._idle.stop()
         self._fade.stop()
         self._light = self._target
@@ -449,7 +520,7 @@ class Hud(QWidget):
             for x in (-2.2, 2.2):
                 for y in (-4, 0, 4):
                     p.drawEllipse(QPointF(x, y), 1.15, 1.15)
-        elif mode in ('pause', 'guard'):
+        elif mode in ('pause', 'guard', 'rest'):
             for x in (-3.8, 1.2):
                 p.drawRoundedRect(QRectF(x, -4.8, 2.6, 9.6), .9, .9)
         elif mode == 'error':
@@ -462,12 +533,14 @@ class Hud(QWidget):
             p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawLine(QPointF(0, 4), QPointF(0, -4))
             p.drawPolyline([QPointF(-4, 0), QPointF(0, -4), QPointF(4, 0)])
-        elif mode == 'off':
+        elif mode in ('off', 'unbound'):
             p.drawRoundedRect(QRectF(-4, -4, 8, 8), 2., 2.)
-        elif mode == 'ready':
+        elif mode in ('ready', 'delay'):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(ink, 1.6))
             p.drawEllipse(QPointF(), 4.1, 4.1)
+            if mode == 'delay':
+                p.drawPolyline([QPointF(0, -2.2), QPointF(), QPointF(2.2, .4)])
         else:
             p.drawEllipse(QPointF(), 4.5, 4.5)
         p.restore()
@@ -475,6 +548,8 @@ class Hud(QWidget):
     def paintEvent(self, event):
         p = painter(self)
         try:
+            if not glass.SOLID:
+                p.setOpacity(self._revealed)
             self.draw(p, self.size(), self.previous)
         finally:
             p.end()
@@ -491,7 +566,7 @@ class Hud(QWidget):
             base = QColor('#101827').lighter(100+2*(100-self.shade))
             box(p, r, radius, base, QColor('#657b94'))
         else:
-            p.setOpacity(1-dim*.15)
+            p.setOpacity(p.opacity()*(1-dim*.15))
             if glass.QUALITY == 'fine':
                 p.drawPixmap(0, 0, self._glass(r, radius, size, p.device().devicePixelRatioF(), preview))
             else:
@@ -499,88 +574,103 @@ class Hud(QWidget):
         p.restore()
         p.save()
         if glass.SOLID:
-            p.setOpacity(1-dim*.16)
+            p.setOpacity(p.opacity()*(1-dim*.16))
         mode, channels, caption = state
         visible = _visible_lanes(channels, self.density)
         single = len(visible) == 1
-        tiny = w < 230 and not single
-        title = w >= (190 if single else 294) and self.density != 'compact'
-        units = w >= (222 if single else 350) and self.density != 'compact'
-        reference = 364 if units else 294 if title else 223 if not tiny else 170
-        if single:
-            reference = 230
-        scale = max(1., min(w/reference, h/51))
+        # Scale continuously. Available lane width determines what fits, even
+        # while dragging a preset through a much smaller or larger size.
+        scale = max(1., min(w/(230 if single else 364), h/52))
         mid = h*.5
-        left = (79 if title else 26)*scale
-        span = (w-left-7*scale)/len(visible)
-        self._indicator(p, mode, (17 if title else 14)*scale, mid, scale)
-        if title:
-            p.setFont(font(round(13*scale), 500))
-            p.setPen(QColor('#f0f6ff'))
-            p.drawText(QRectF(24*scale, 0, left-30*scale, h), Qt.AlignCenter, caption)
+        narrow = not single and w < 198
+        left = (48 if narrow else 68)*scale
+        if (mode == 'pause' and self._pause_reason and caption != self._pause_reason
+                and w >= 340*scale and not preview):
+            full = caption+' · '+self._pause_reason
+            advance = QFontMetricsF(font(round(13*scale))).horizontalAdvance(full)
+            if advance <= 119*scale:
+                left, caption = advance+32*scale, full
+        span = (w-left-4*scale)/len(visible)
+        tiny = span < 78*scale
+        units = span >= 132*scale
+        start = (3 if narrow else 19)*scale
+        if not narrow:
+            self._indicator(p, mode, 13*scale, mid, scale*.82)
+        p.setFont(font(round((12 if narrow else 13)*scale), 500))
+        p.setPen(QColor(STATUS[mode][1] if mode in ('pause', 'error', 'guard', 'wait') else '#f2f7ff'))
+        p.drawText(QRectF(start, 0, left-start-3*scale, h), Qt.AlignCenter, caption)
 
         same = not single and channels[0].button == channels[1].button
-        label_font = font(round((12 if tiny else 14)*scale), 500)
-        details = any(c.remaining for c in channels) and mode in ('run', 'done', 'wait')
-        rate_size = 14 if tiny else 18
+        label_font = font(round((12 if tiny else 13 if not units else 14)*scale), 500)
+        details = any(c.remaining for c in channels) and mode in ('run', 'rest', 'done', 'wait')
+        rate_size = 14 if tiny else 16 if not units else 18
         if details and h < 49:
-            rate_size = min(15, rate_size)
+            rate_size = min(14, rate_size)
         value_font = font(round(rate_size*scale), 600, True)
         unit_font = font(round(12*scale), 500, True)
-        unit_width = QFontMetricsF(unit_font).horizontalAdvance('CPS')+2 if units else 0
-        label_width = QFontMetricsF(label_font).horizontalAdvance('左' if tiny else '左键')+2
-        if same:
-            label_width = QFontMetricsF(label_font).horizontalAdvance('2 左')+2
-        gap = (4 if tiny else 7)*scale
-        metrics = QFontMetricsF(value_font)
-        value_width = min(metrics.horizontalAdvance('100.0')+2,
-                          span-label_width-unit_width-gap*(2+int(units)))
-        group = label_width+gap+value_width+(unit_width+gap if units else 0)
+        gap = (3 if tiny else 6)*scale
+        value_ideal = QFontMetricsF(value_font).horizontalAdvance('100.0')+2
         for column, i in enumerate(visible):
             lane = channels[i]
             edge = left+column*span
-            p.setPen(QPen(color('white', 43), 1.))
-            p.drawLine(QPointF(edge, mid-10*scale), QPointF(edge, mid+10*scale))
-            x = edge+(span-group)*.5
+            p.setPen(QPen(color('white', 39), 1.))
+            p.drawLine(QPointF(edge, mid-8*scale), QPointF(edge, mid+8*scale))
             accent = ACCENTS[i]
-            strength = 1. if preview else self._light[i+1]
+            strength = float(lane.running and not lane.reason) if preview else self._light[i+1]
             if strength and not glass.SOLID and glass.QUALITY == 'fine':
                 start = edge+span*.13*(1-strength)
                 shine = QLinearGradient(start, 0, min(w-radius, edge+span), 0)
-                for pos, opacity in ((0, 0), (.48, 154), (1, 0)):
+                for pos, opacity in ((0, 0), (.48, 119), (1, 0)):
                     shine.setColorAt(pos, color(accent, opacity*strength))
                 p.fillRect(QRectF(edge, 1, span, 1.25), QBrush(shine))
             name = NAMES[BUTTONS.index(lane.button)]
-            label = f'{i+1} {name[0]}' if same else name[0] if tiny else name
+            label = f'{i+1}{name[0]}' if same else name[0] if tiny else name
+            label_width = QFontMetricsF(label_font).horizontalAdvance(label)+1
             more = lane.remaining if details else ''
-            show_reason = lane.reason and mode not in ('edit', 'pause', 'off')
+            show_reason = lane.reason and mode not in ('edit', 'pause', 'off', 'unbound')
             if show_reason and lane.reason in LIMITS and span > 115*scale:
                 more = ''
+            active = lane.running and mode == 'run' and not show_reason
+            show_unit = active and units and lane.rate != '—'
+            unit_width = QFontMetricsF(unit_font).horizontalAdvance('CPS')+2 if show_unit else 0
+            suffix = unit_width+gap if show_unit else 0
+            room = span-label_width-gap-suffix-(7 if tiny else 11)*scale
+            value_width = min(value_ideal, room)
+            if show_reason or not active and lane.key:
+                value_width = min(room, max(value_ideal, 68*scale))
+            group = label_width+gap+value_width+suffix
+            x = edge+(span-group)*.5
             offset = (8 if h >= 48 else 7)*scale if more else 0.
             p.setFont(label_font)
-            p.setPen(QColor(accent))
+            p.setPen(glass.blend(accent, '#f0f9ff', strength*.38))
             p.drawText(QRectF(x, -offset, label_width, h), Qt.AlignCenter, label)
             x += label_width+gap
             if show_reason:
                 short = REASONS[lane.reason]
-                reason = (short+' '+lane.remaining if lane.reason in LIMITS and not more
-                          else lane.reason)
-                width = edge+span-x-gap*.5
-                if QFontMetricsF(label_font).horizontalAdvance(reason) > width:
-                    reason = short
+                text = short+' '+lane.remaining if lane.reason in LIMITS and not more else lane.reason
+                if QFontMetricsF(label_font).horizontalAdvance(text) > value_width:
+                    text = short
                 p.setPen(QColor('#ffb8b3' if lane.reason == '输出失败' else '#f2f8ff'))
-                p.drawText(QRectF(x, -offset, width, h), Qt.AlignCenter, reason)
+                face = label_font
             else:
-                number = lane.rate if lane.running and mode == 'run' else '—'
-                p.setFont(value_font)
-                if '.' in number and metrics.horizontalAdvance(number) > value_width:
-                    number = f'{float(number):.0f}'
-                if metrics.horizontalAdvance(number) > value_width:
-                    fitted = max(10, int(value_font.pixelSize()*value_width/metrics.horizontalAdvance(number)))
-                    p.setFont(font(fitted, 600, True))
-                p.setPen(QColor('white' if number != '—' else '#bcc9d8'))
-                p.drawText(QRectF(x, -offset, value_width, h), Qt.AlignCenter, number)
-            if units and not show_reason:
+                text = lane.rate if active else lane.key or '—'
+                face = value_font if active else label_font
+                p.setPen(QColor('white' if active else '#d6e2ef' if lane.key else '#9eafc3'))
+            metrics = QFontMetricsF(face)
+            if active and text.endswith('.0') and metrics.horizontalAdvance(text) > value_width:
+                text = text[:-2]
+            if metrics.horizontalAdvance(text) > value_width:
+                fitted = max(11, int(face.pixelSize()*value_width/metrics.horizontalAdvance(text)))
+                face = font(fitted, 600 if active else 500)
+                if active:
+                    width = QFontMetricsF(face).horizontalAdvance(text)
+                    if width > value_width:
+                        face.setStretch(max(60, int(value_width/width*100)))
+                elif not show_reason:
+                    text = QFontMetricsF(face).elidedText(text, Qt.ElideMiddle, int(value_width))
+            p.setFont(face)
+            p.drawText(QRectF(x, -offset, value_width, h), Qt.AlignCenter, text)
+            if show_unit:
                 p.setFont(unit_font)
                 p.setPen(QColor('#c1d1e3'))
                 p.drawText(QRectF(x+value_width+gap, -offset, unit_width, h), Qt.AlignCenter, 'CPS')
@@ -591,7 +681,8 @@ class Hud(QWidget):
                     more = more.split(' · ')[0]
                 p.setFont(detail_font)
                 p.setPen(QColor('#dce8f7'))
-                p.drawText(QRectF(edge, (10 if h >= 48 else 7)*scale, span, h), Qt.AlignCenter, more)
+                if mf.horizontalAdvance(more) <= span-4*scale:
+                    p.drawText(QRectF(edge, (10 if h >= 48 else 8)*scale, span, h), Qt.AlignCenter, more)
             if lane.progress is not None and details:
                 track = QRectF(edge+span*.17, h-5*scale, span*.66, 1.6*scale)
                 box(p, track, scale*.8, color(accent, 52))
@@ -601,17 +692,15 @@ class Hud(QWidget):
 
         if not preview and self._light[0] and not glass.SOLID and glass.QUALITY == 'fine':
             gleam = QLinearGradient((self._glint-.28)*w, 0, (self._glint+.28)*w, 0)
-            for pos, tint, alpha in ((0, '#89d9ff', 148), (.5, '#e1fbff', 249),
-                                     (1, '#89d9ff', 148)):
+            for pos, tint, alpha in ((0, '#89d9ff', 70), (.5, '#e1fbff', 198),
+                                     (1, '#89d9ff', 70)):
                 gleam.setColorAt(pos, color(tint, alpha*self._light[0]))
             box(p, r, radius, Qt.NoBrush, QBrush(gleam), 1.5)
         if not preview and self.editing:
-            # Grips stay visible from the first frame. Only the rim animates.
-            inset = min(17, radius*.32+5)
-            p.setPen(QPen(QColor('#325776'), 1))
-            p.setBrush(QColor('#dff8ff'))
-            for x in (inset, w-inset):
-                p.drawEllipse(QPointF(x, h-inset*.72), 3.6, 3.6)
+            inset = min(15, radius*.37+5)
+            p.setPen(QPen(QColor('#c0e6ff'), 1.7, Qt.SolidLine, Qt.RoundCap))
+            for x, side in ((inset, 1), (w-inset, -1)):
+                p.drawLine(QPointF(x-2.5*side, h-inset+1), QPointF(x+2.5*side, h-inset+6))
         p.restore()
 
     def _edge(self, pos):
@@ -625,17 +714,17 @@ class Hud(QWidget):
     def mousePressEvent(self, event):
         if self.editing and event.button() == Qt.LeftButton:
             self._remember()
-            self._snap = [0, 0]
             self.drag = self._edge(event.position()), event.globalPosition().toPoint(), self.geometry()
 
-    def _snap_axis(self, axis, coord, first, last):
-        # Hysteresis prevents a one-pixel oscillation along a work area edge.
+    @staticmethod
+    def _snap_axis(coord, first, last):
+        # Ease into the last few pixels without a jump when entering or leaving.
         side = -1 if abs(coord-first) <= abs(coord-last) else 1
         target = first if side == -1 else last
-        if last >= first and abs(coord-target) <= (20 if self._snap[axis] == side else 12):
-            self._snap[axis] = side
-            return target
-        self._snap[axis] = 0
+        distance = abs(coord-target)
+        if last >= first and distance <= 20:
+            t = max(0., (distance-6)/14)
+            return target+round((coord-target)*t*t*(3-2*t))
         return coord
 
     def mouseMoveEvent(self, event):
@@ -643,13 +732,15 @@ class Hud(QWidget):
             return
         pointer = event.globalPosition().toPoint()
         screen = QApplication.screenAt(pointer)
-        if self._transition.duration():
+        if self._transition.duration() and not glass.SOLID and glass.QUALITY == 'fine':
             if self.drag and screen:
                 area = screen.availableGeometry()
-                self._glint = (pointer.x()-area.left())/max(1, area.width())
+                aim = (pointer.x()-area.left())/max(1, area.width())
             else:
-                self._glint = event.position().x()/self.width()
-            self.update()
+                aim = event.position().x()/self.width()
+            self._aim = min(1., max(0., aim))
+            if not self._follow.isActive() and abs(self._aim-self._glint) >= .001:
+                self._follow.start()
         if self.drag is None:
             self.setCursor({0: Qt.SizeAllCursor, -1: Qt.SizeBDiagCursor,
                             1: Qt.SizeFDiagCursor}[self._edge(event.position())])
@@ -659,15 +750,15 @@ class Hud(QWidget):
         if side:
             w = max(self.minimumWidth(), min(self.maximumWidth(), geom.width()+delta.x()*side))
             h = max(self.minimumHeight(), min(self.maximumHeight(), geom.height()+delta.y()))
+            if w != self.width():
+                self.density = 'single' if w < 198 else 'compact' if w < 336 else 'dual'
             self.setGeometry(geom.x()+(geom.width()-w if side < 0 else 0), geom.y(), w, h)
             return
         pos = geom.topLeft()+delta
         if screen and not event.modifiers() & Qt.ShiftModifier:
             area = screen.availableGeometry()
-            pos = QPoint(self._snap_axis(0, pos.x(), area.left(), area.right()+1-self.width()),
-                         self._snap_axis(1, pos.y(), area.top(), area.bottom()+1-self.height()))
-        else:
-            self._snap = [0, 0]
+            pos = QPoint(self._snap_axis(pos.x(), area.left(), area.right()+1-self.width()),
+                         self._snap_axis(pos.y(), area.top(), area.bottom()+1-self.height()))
         self.move(pos)
 
     def mouseDoubleClickEvent(self, event):
